@@ -7,13 +7,13 @@ import { checkRateLimit, resetRateLimiter } from '@/lib/server/rateLimiter';
 describe('Whitebox Fuzzing & Stress Testing: Core Mathematical & Storage Engines', () => {
   describe('calculateSusScore (SUS Usability Fuzzing)', () => {
     it('menolak array dengan panjang bukan 10', () => {
-      expect(() => calculateSusScore([1, 2, 3] as any)).toThrow();
-      expect(() => calculateSusScore(null as any)).toThrow();
-      expect(() => calculateSusScore(new Array(15).fill(3) as any)).toThrow();
+      expect(() => calculateSusScore([1, 2, 3] as unknown as number[])).toThrow();
+      expect(() => calculateSusScore(null as unknown as number[])).toThrow();
+      expect(() => calculateSusScore(new Array(15).fill(3) as unknown as number[])).toThrow();
     });
 
     it('menangani input non-numeric dan NaN secara tangguh tanpa menghasilkan NaN', () => {
-      const fuzzedResponses = [NaN, '5', null, undefined, -10, 100, {}, [], 3.4, 'invalid'] as any;
+      const fuzzedResponses = [NaN, '5', null, undefined, -10, 100, {}, [], 3.4, 'invalid'] as unknown as number[];
       const result = calculateSusScore(fuzzedResponses);
 
       expect(Number.isFinite(result.score)).toBe(true);
@@ -91,7 +91,7 @@ describe('Whitebox Fuzzing & Stress Testing: Core Mathematical & Storage Engines
     });
 
     it('menangani objek sirkular (circular reference) tanpa melempar exception tak tertangani', () => {
-      const circularObj: any = { name: 'cyclic' };
+      const circularObj: Record<string, unknown> = { name: 'cyclic' };
       circularObj.self = circularObj;
 
       // Tidak boleh throw error
