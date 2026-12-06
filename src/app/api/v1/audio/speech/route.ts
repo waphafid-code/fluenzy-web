@@ -1,167 +1,139 @@
 import { NextResponse } from 'next/server';
+import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
+import { verifySupabaseUser } from '@/lib/server/supabaseAuth';
+
+function addWavHeader(pcmBuffer: Buffer, sampleRate = 44100, numChannels = 1, bitDepth = 16): Buffer {
+  const byteRate = (sampleRate * numChannels * bitDepth) / 8;
+  const blockAlign = (numChannels * bitDepth) / 8;
+  const dataSize = pcmBuffer.length;
+
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitDepth, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataSize, 40);
+
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+interface SpeechRequestBody {
+  input?: string;
+  text?: string;
+  targetAccent?: string;
+  speed?: number;
+  voice?: string;
+  model?: string;
+}
 
 /**
- * OPENAI & VIBEVOICE COMPATIBLE ENDPOINT: POST /api/v1/audio/speech
- * ----------------------------------------------------------------
- * Hosted 24/7 on Vercel Serverless Cloud.
- * Eliminates localhost dependency for Flutter Mobile and external clients.
- *
- * Request Payload:
- *   {
- *     "model": "microsoft/VibeVoice-1.5B",
- *     "input": "Text to pronounce",
- *     "voice": "american-tutor" | "female" | "male" | "lily" | "leo",
- *     "speed": 1.0
- *   }
+ * POST /api/v1/audio/speech
+ * JWT-authenticated TTS proxy using OpenRouter (falls back cleanly with 503 so mobile uses device TTS).
  */
-
 export async function POST(request: Request) {
-  try {
-    const body = await request.json().catch(() => ({}));
-    const input = body.input || body.text || '';
-    const voice = (body.voice || 'american-tutor').toLowerCase();
+  const user = await verifySupabaseUser(request);
+  if (!user) {
+    return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
+  }
 
-    if (!input || !input.trim()) {
+  const rateLimit = checkRateLimit(`tts:${user.userId}:${getClientIp(request)}`, 40, 60000);
+  if (!rateLimit.isAllowed) {
+    return NextResponse.json(
+      { error: 'Batas kuota audio TTS terlampaui.' },
+      { status: 429, headers: buildRateLimitHeaders(rateLimit) }
+    );
+  }
+
+  try {
+    const body = (await request.json().catch(() => ({}))) as SpeechRequestBody;
+    const rawInput = body.input || body.text || '';
+    if (!rawInput.trim()) {
       return NextResponse.json({ error: "Field 'input' must not be empty" }, { status: 400 });
     }
 
-    const cleanText = input.replace(/[*#_~]/g, ' ').substring(0, 500).trim();
+    const cleanText = rawInput.replace(/[*#_~]/g, ' ').substring(0, 500).trim();
+    const targetAccent = ['us', 'uk', 'au'].includes(body.targetAccent || '') ? body.targetAccent! : 'us';
+    const speed = Math.max(0.65, Math.min(1.5, Number(body.speed) || 1.0));
 
-    // Determine language: English or Indonesian
-    const idWords = ['adalah', 'yang', 'dan', 'di', 'dari', 'ini', 'itu', 'untuk', 'pada', 'ke', 'kamu', 'saya'];
-    const words = cleanText.toLowerCase().split(/\s+/);
-    const isId =
-      voice.includes('id') ||
-      voice.includes('indo') ||
-      voice.includes('gadis') ||
-      voice.includes('ardi') ||
-      words.some((w: string) => idWords.includes(w));
-
-    const targetLang = isId ? 'id' : 'en';
-
-    function addWavHeader(pcmBuffer: Buffer, sampleRate = 44100, numChannels = 1, bitDepth = 16): Buffer {
-      const byteRate = (sampleRate * numChannels * bitDepth) / 8;
-      const blockAlign = (numChannels * bitDepth) / 8;
-      const dataSize = pcmBuffer.length;
-      const chunkSize = 36 + dataSize;
-      const header = Buffer.alloc(44);
-
-      header.write('RIFF', 0);
-      header.writeUInt32LE(chunkSize, 4);
-      header.write('WAVE', 8);
-      header.write('fmt ', 12);
-      header.writeUInt32LE(16, 16);
-      header.writeUInt16LE(1, 20); // PCM
-      header.writeUInt16LE(numChannels, 22);
-      header.writeUInt32LE(sampleRate, 24);
-      header.writeUInt32LE(byteRate, 28);
-      header.writeUInt16LE(blockAlign, 32);
-      header.writeUInt16LE(bitDepth, 34);
-      header.write('data', 36);
-      header.writeUInt32LE(dataSize, 40);
-
-      return Buffer.concat([header, pcmBuffer]);
-    }
-
-    // 1. Prioritaskan Studio TTS via OpenRouter AI (HeyGen Voice Turbo atau Fish Audio)
-    const openRouterKey = process.env.OPENROUTER_API_KEY || '';
-    const chosenModel = body.model || process.env.OPENROUTER_TTS_MODEL || 'heygen/heygen-voice-1-turbo:free';
-    const isHeyGen = chosenModel.includes('heygen');
-
-    if (openRouterKey) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-        const requestPayload = isHeyGen
-          ? {
-              model: chosenModel,
-              input: cleanText,
-              voice: body.voice || 'nadine',
-              response_format: 'pcm',
-            }
-          : {
-              model: chosenModel,
-              input: cleanText,
-              voice: body.voice || 'default',
-              response_format: 'mp3',
-              speed: body.speed || 1.0,
-            };
-
-        const openRouterRes = await fetch('https://openrouter.ai/api/v1/audio/speech', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${openRouterKey.trim()}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://fluenzy.app',
-            'X-Title': 'Fluenzy AI English Learning',
-          },
-          body: JSON.stringify(requestPayload),
-          signal: controller.signal,
-        });
-
-        clearTimeout(timeoutId);
-
-        if (openRouterRes.ok) {
-          const rawBuffer = Buffer.from(await openRouterRes.arrayBuffer());
-          if (rawBuffer.byteLength > 0) {
-            const audioBuffer = isHeyGen ? addWavHeader(rawBuffer) : rawBuffer;
-            return new Response(audioBuffer as unknown as BodyInit, {
-              status: 200,
-              headers: {
-                'Content-Type': isHeyGen ? 'audio/wav' : 'audio/mpeg',
-                'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800',
-                'Content-Disposition': `attachment; filename="speech.${isHeyGen ? 'wav' : 'mp3'}"`,
-                'X-Model': chosenModel,
-                'X-Voice': voice,
-                'X-Engine': isHeyGen ? 'OpenRouter HeyGen Voice Turbo' : 'OpenRouter Fish Audio S2.1 Pro',
-              },
-            });
-          }
-        } else {
-          console.warn(`[OpenRouter Speech] Status ${openRouterRes.status}, falling back.`);
-        }
-      } catch (orErr) {
-        console.warn('[OpenRouter Speech] Error, falling back to backup TTS:', orErr);
-      }
-    }
-
-    // 2. Stream high-fidelity neural audio fallback
-    const targetUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${targetLang}&client=tw-ob&q=${encodeURIComponent(cleanText)}`;
-
-    const upstream = await fetch(targetUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        Referer: 'https://translate.google.com/',
-      },
-    });
-
-    if (!upstream.ok) {
+    const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+    if (!openRouterKey) {
       return NextResponse.json(
-        { error: `Upstream TTS service returned ${upstream.status}` },
-        { status: upstream.status }
+        { error: 'Cloud TTS key belum dikonfigurasi. Gunakan device TTS.' },
+        { status: 503 }
       );
     }
 
-    const audioBuffer = await upstream.arrayBuffer();
+    const chosenModel = body.model || process.env.OPENROUTER_TTS_MODEL || 'heygen/heygen-voice-1-turbo:free';
+    const isHeyGen = chosenModel.includes('heygen');
+    const accentVoice =
+      targetAccent === 'uk' ? 'george' : targetAccent === 'au' ? 'liam' : body.voice || 'nadine';
 
-    return new Response(audioBuffer, {
-      status: 200,
-      headers: {
-        'Content-Type': 'audio/mpeg',
-        'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800',
-        'Content-Disposition': 'attachment; filename="speech.mp3"',
-        'X-Model': body.model || 'microsoft/VibeVoice-1.5B',
-        'X-Voice': voice,
-        'X-Engine': 'Neural Fallback',
-      },
-    });
-  } catch (error) {
-    if ((error as { digest?: string })?.digest === 'NEXT_PRERENDER_INTERRUPTED') {
-      throw error;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const requestPayload = isHeyGen
+        ? {
+            model: chosenModel,
+            input: cleanText,
+            voice: accentVoice,
+            response_format: 'pcm',
+          }
+        : {
+            model: chosenModel,
+            input: cleanText,
+            voice: accentVoice,
+            response_format: 'mp3',
+            speed,
+          };
+
+      const openRouterRes = await fetch('https://openrouter.ai/api/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'https://fluenzy.app',
+          'X-Title': 'Fluenzy AI English Learning',
+        },
+        body: JSON.stringify(requestPayload),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (openRouterRes.ok) {
+        const rawBuffer = Buffer.from(await openRouterRes.arrayBuffer());
+        if (rawBuffer.byteLength > 0) {
+          const audioBuffer = isHeyGen ? addWavHeader(rawBuffer) : rawBuffer;
+          return new Response(audioBuffer as unknown as BodyInit, {
+            status: 200,
+            headers: {
+              'Content-Type': isHeyGen ? 'audio/wav' : 'audio/mpeg',
+              'X-Accent': targetAccent,
+              ...buildRateLimitHeaders(rateLimit),
+            },
+          });
+        }
+      }
+    } catch (orErr) {
+      clearTimeout(timeoutId);
+      console.warn('[OpenRouter Speech] Error:', orErr);
     }
-    console.error('[/api/v1/audio/speech] Cloud Speech Error:', error);
+
+    return NextResponse.json(
+      { error: 'Layanan Cloud TTS sedang sibuk. Gunakan device TTS.' },
+      { status: 503 }
+    );
+  } catch (error) {
+    console.error('[/api/v1/audio/speech] Error:', error);
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
   }
 }
@@ -169,9 +141,7 @@ export async function POST(request: Request) {
 export async function GET() {
   return NextResponse.json({
     status: 'online',
-    service: 'Fluenzy Fish Audio S2.1 Pro & OpenAI Compatible Cloud TTS',
-    version: '1.3.0',
-    mode: '24/7 Cloud Serverless',
-    models: ['fish-audio/s2.1-pro-free:free', 'microsoft/VibeVoice-1.5B'],
+    service: 'Fluenzy Cloud TTS Proxy',
+    mode: 'JWT Authenticated',
   });
 }

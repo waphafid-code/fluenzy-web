@@ -1,33 +1,22 @@
 import { NextResponse } from 'next/server';
-import { checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
+import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
+import { verifySupabaseUser } from '@/lib/server/supabaseAuth';
 
 /**
- * API ROUTE: /api/v1/audio/transcriptions
- * ---------------------------------------
- * OpenAI/Whisper-compatible Speech-to-Text transcription endpoint.
- * Solves cross-browser STT limitations on iOS Safari and Firefox desktop.
- *
- * Payload: multipart/form-data
- *   - file: Audio file blob (webm, wav, m4a, mp3, ogg)
- *   - model: (optional, default 'whisper-large-v3')
- *   - language: (optional, default 'en')
+ * POST /api/v1/audio/transcriptions
+ * JWT-authenticated Speech-to-Text proxy (Groq whisper-large-v3 + Gemini audio fallback).
  */
-
 export async function POST(request: Request) {
-  // 1. Rate Limiting Check (30 requests/min per IP)
-  const clientIp = getClientIp(request);
-  const rateLimit = checkRateLimit(clientIp, 30, 60000);
+  const user = await verifySupabaseUser(request);
+  if (!user) {
+    return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
+  }
+
+  const rateLimit = checkRateLimit(`stt:${user.userId}:${getClientIp(request)}`, 30, 60000);
   if (!rateLimit.isAllowed) {
     return NextResponse.json(
       { error: 'Batas kuota transkripsi audio terlampaui. Silakan tunggu sebentar.' },
-      {
-        status: 429,
-        headers: {
-          'Retry-After': String(rateLimit.retryAfterSec),
-          'X-RateLimit-Limit': String(rateLimit.limit),
-          'X-RateLimit-Remaining': String(rateLimit.remaining),
-        },
-      }
+      { status: 429, headers: buildRateLimitHeaders(rateLimit) }
     );
   }
 
@@ -43,8 +32,9 @@ export async function POST(request: Request) {
     }
 
     const audioBlob = file as Blob;
-
-    // Boundary check: file size maximum 10 MB
+    if (audioBlob.size === 0) {
+      return NextResponse.json({ error: 'Rekaman suara kosong.' }, { status: 400 });
+    }
     if (audioBlob.size > 10 * 1024 * 1024) {
       return NextResponse.json(
         { error: 'Ukuran file audio melebihi batas maksimum (10 MB).' },
@@ -52,8 +42,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const language = (formData.get('language') as string) || 'en';
-    const groqKey = process.env.GROQ_API_KEY;
+    const language = String(formData.get('language') || 'en');
+    const groqKey = process.env.GROQ_API_KEY?.trim();
 
     if (groqKey) {
       try {
@@ -65,37 +55,65 @@ export async function POST(request: Request) {
 
         const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
           method: 'POST',
-          headers: {
-            Authorization: `Bearer ${groqKey}`,
-          },
+          headers: { Authorization: `Bearer ${groqKey}` },
           body: groqFormData,
         });
 
         if (groqRes.ok) {
-          const data = await groqRes.json();
-          return NextResponse.json({
-            text: data.text || '',
-            model: 'whisper-large-v3',
-            source: 'cloud-whisper',
-          });
+          const data = (await groqRes.json()) as { text?: string };
+          return NextResponse.json(
+            { text: (data.text || '').trim(), provider: 'groq-whisper' },
+            { headers: buildRateLimitHeaders(rateLimit) }
+          );
         }
       } catch (whisperErr) {
-        console.warn('[Cloud Whisper] Failed, falling back:', whisperErr);
+        console.warn('[Groq Whisper] Proxy error, trying fallback:', whisperErr);
       }
     }
 
-    // Fallback response bila tidak ada Cloud STT key
-    return NextResponse.json({
-      text: '',
-      fallbackToBrowser: true,
-      message: 'Cloud Whisper API key tidak terkonfigurasi. Delegasikan ke Web Speech API lokal.',
-    });
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    if (geminiKey) {
+      try {
+        const base64Audio = Buffer.from(await audioBlob.arrayBuffer()).toString('base64');
+        const geminiRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: 'Transcribe the exact spoken words verbatim. Return ONLY the transcript text.' },
+                    { inlineData: { mimeType: 'audio/wav', data: base64Audio } },
+                  ],
+                },
+              ],
+            }),
+          }
+        );
+
+        if (geminiRes.ok) {
+          const gemJson = (await geminiRes.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = gemJson.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+          return NextResponse.json(
+            { text, provider: 'gemini-audio' },
+            { headers: buildRateLimitHeaders(rateLimit) }
+          );
+        }
+      } catch (gemErr) {
+        console.warn('[Gemini STT] Fallback failed:', gemErr);
+      }
+    }
+
+    return NextResponse.json(
+      { error: 'Layanan transkripsi suara cloud sedang tidak tersedia.' },
+      { status: 503 }
+    );
   } catch (error) {
     console.error('Error in audio transcription API:', error);
-    return NextResponse.json(
-      { error: 'Gagal memproses transkripsi audio' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Gagal memproses transkripsi audio.' }, { status: 500 });
   }
 }
-
