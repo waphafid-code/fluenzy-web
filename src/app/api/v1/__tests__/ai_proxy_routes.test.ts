@@ -16,6 +16,7 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     delete process.env.GROQ_API_KEY;
     delete process.env.GEMINI_API_KEY;
     delete process.env.OPENROUTER_API_KEY;
+    delete process.env.DISABLE_EDGE_TTS;
   });
 
   it('rejects unauthenticated requests with 401 on transcriptions, speech, and chat', async () => {
@@ -57,8 +58,9 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     expect(json.error).toBeTruthy();
   });
 
-  it('forwards targetAccent & speed on speech and returns 503 cleanly without unofficial scraping', async () => {
+  it('forwards targetAccent & speed on speech and returns 503 cleanly when providers are unavailable', async () => {
     mockVerifyUser.mockResolvedValue({ userId: 'user-123' });
+    process.env.DISABLE_EDGE_TTS = '1';
     const res = await speechPost(
       new Request('http://localhost/api/v1/audio/speech', {
         method: 'POST',
@@ -67,6 +69,46 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
       })
     );
     expect(res.status).toBe(503);
+  });
+
+  it('falls back to Groq Orpheus when Edge TTS is disabled and GROQ_API_KEY is active', async () => {
+    mockVerifyUser.mockResolvedValue({ userId: 'user-123' });
+    process.env.DISABLE_EDGE_TTS = '1';
+    process.env.GROQ_API_KEY = 'test-groq-key';
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(Uint8Array.from([82, 73, 70, 70, 1, 2, 3, 4]), {
+        status: 200,
+        headers: { 'Content-Type': 'audio/wav' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await speechPost(
+      new Request('http://localhost/api/v1/audio/speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input: 'Good morning friend',
+          lang: 'en',
+          targetAccent: 'us',
+          voiceGender: 'female',
+          speed: 0.9,
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-TTS-Provider')).toBe('groq-orpheus');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.groq.com/openai/v1/audio/speech',
+      expect.objectContaining({ method: 'POST' })
+    );
+    const sentBody = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body));
+    expect(sentBody.model).toBe('canopylabs/orpheus-v1-english');
+    expect(sentBody.voice).toBe('hannah');
+
+    vi.unstubAllGlobals();
   });
 
   it('parses structured beginner chat response when Groq key is active', async () => {
