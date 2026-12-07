@@ -190,4 +190,55 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('supports reverse_quiz mode with bilingual prompt instructions and returns challengeType', async () => {
+    mockVerifyUser.mockResolvedValue({ userId: 'user-123' });
+    process.env.GROQ_API_KEY = 'test-groq-key';
+
+    let sentSystemPrompt = '';
+    const fetchMock = vi.fn().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String((init as RequestInit).body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      sentSystemPrompt = body.messages[0]?.content || '';
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  reply: 'Bagus! Sekarang kalau kalimat "Saya minum teh setiap pagi" bahasa Inggrisnya apa?',
+                  hintIndonesian: 'Pakai kata "drink" dan "every morning".',
+                  correction: null,
+                  suggestedReplies: ['I drink tea every morning.', 'I like warm tea.'],
+                  challengeType: 'translate_to_en',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await chatPost(
+      new Request('http://localhost/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userText: 'Minta pertanyaan terjemahan',
+          cefrLevel: 'A1',
+          topic: 'Breakfast',
+          mode: 'reverse_quiz',
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { challengeType?: string; reply: string };
+    expect(json.challengeType).toBe('translate_to_en');
+    expect(sentSystemPrompt).toContain('reverse_quiz');
+    vi.unstubAllGlobals();
+  });
 });

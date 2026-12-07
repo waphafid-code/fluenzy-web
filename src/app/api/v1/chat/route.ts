@@ -11,6 +11,7 @@ interface ChatRequestBody {
   userText?: string;
   cefrLevel?: string;
   topic?: string;
+  mode?: string;
   history?: ChatTurnMessage[];
 }
 
@@ -19,6 +20,14 @@ export interface GuidedChatResponse {
   hintIndonesian: string;
   correction: string | null;
   suggestedReplies: string[];
+  challengeType: 'conversation' | 'translate_to_en' | 'vocab_meaning';
+}
+
+function normalizeChallengeType(
+  raw: unknown
+): 'conversation' | 'translate_to_en' | 'vocab_meaning' {
+  if (raw === 'translate_to_en' || raw === 'vocab_meaning') return raw;
+  return 'conversation';
 }
 
 /**
@@ -47,16 +56,25 @@ export async function POST(request: Request) {
 
   const cefrLevel = ['A1', 'A2', 'B1', 'B2'].includes(body.cefrLevel || '') ? body.cefrLevel! : 'A1';
   const topic = (body.topic || 'Everyday Conversation').slice(0, 80);
+  const mode = body.mode === 'reverse_quiz' ? 'reverse_quiz' : 'adaptive';
   const history = Array.isArray(body.history) ? body.history.slice(-8) : [];
 
-  const systemPrompt = `You are a friendly English tutor guiding a ${cefrLevel} Indonesian beginner practicing "${topic}".
-Use simple everyday English words matching ${cefrLevel} (keep replies to 1-2 short sentences).
+  const systemPrompt = `You are a friendly bilingual live-call English tutor guiding a ${cefrLevel} Indonesian learner practicing "${topic}" (active mode: ${mode}).
+Rules for natural bilingual adaptation:
+1. If the learner speaks Bahasa Indonesia, mixes ID/EN, or asks how to say something in English, respond warmly in Bahasa Indonesia with the natural English expression inside double quotes "..." so text-to-speech switches accents accurately.
+2. Always keep English phrases simple (${cefrLevel} everyday words, 1-2 short sentences total).
+3. ${
+    mode === 'reverse_quiz'
+      ? 'RIGHT NOW ask a reverse-translation quiz back in Bahasa Indonesia, e.g. "Coba jawab ya, kalau kalimat \\"...\\" bahasa Inggrisnya apa?" (challengeType: "translate_to_en") or "Kalau kata \\"...\\" artinya apa?" (challengeType: "vocab_meaning").'
+      : 'Alternate naturally between English follow-up conversation and occasional Indonesian reverse-quiz checks ("Kalau kalimat \\"...\\" bahasa Inggrisnya apa?"), or evaluate their answer if they just replied to your quiz.'
+  }
 Return ONLY valid JSON matching:
 {
-  "reply": "Short natural English response + 1 easy follow-up question",
-  "hintIndonesian": "Brief Indonesian clue showing how to respond",
+  "reply": "Short adaptive bilingual or English response (wrap English target phrases in double quotes when inside an Indonesian sentence)",
+  "hintIndonesian": "Brief Indonesian clue showing how to respond or pronounce",
   "correction": "Short friendly Indonesian note ONLY if userText had a real mistake, otherwise null",
-  "suggestedReplies": ["2 short simple English reply options the learner can tap or say"]
+  "suggestedReplies": ["2 short simple reply options the learner can say next"],
+  "challengeType": "conversation" | "translate_to_en" | "vocab_meaning"
 }`;
 
   const groqKey = process.env.GROQ_API_KEY?.trim();
@@ -98,6 +116,7 @@ Return ONLY valid JSON matching:
               suggestedReplies: Array.isArray(parsed.suggestedReplies)
                 ? parsed.suggestedReplies.slice(0, 3)
                 : ['Yes, I like it.', 'No, thank you.'],
+              challengeType: normalizeChallengeType(parsed.challengeType),
             } satisfies GuidedChatResponse,
             { headers: buildRateLimitHeaders(rateLimit) }
           );
@@ -154,6 +173,7 @@ Return ONLY valid JSON matching:
               suggestedReplies: Array.isArray(parsed.suggestedReplies)
                 ? parsed.suggestedReplies.slice(0, 3)
                 : ['Yes, I like it.', 'No, thank you.'],
+              challengeType: normalizeChallengeType(parsed.challengeType),
             } satisfies GuidedChatResponse,
             { headers: buildRateLimitHeaders(rateLimit) }
           );
