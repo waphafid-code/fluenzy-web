@@ -3,8 +3,6 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
 import { verifySupabaseUser } from '@/lib/server/supabaseAuth';
 
-export const runtime = 'nodejs';
-
 function addWavHeader(pcmBuffer: Buffer, sampleRate = 44100, numChannels = 1, bitDepth = 16): Buffer {
   const byteRate = (sampleRate * numChannels * bitDepth) / 8;
   const blockAlign = (numChannels * bitDepth) / 8;
