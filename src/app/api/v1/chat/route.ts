@@ -108,6 +108,62 @@ Return ONLY valid JSON matching:
     }
   }
 
+  // Gemini fallback (Spec §3.5.2) when Groq is unavailable or rate-limited
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey) {
+    try {
+      const conversationLines = history
+        .map((m) => `${m.role === 'assistant' ? 'Tutor' : 'Learner'}: ${m.content}`)
+        .join('\n');
+      const geminiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            generationConfig: {
+              temperature: 0.4,
+              responseMimeType: 'application/json',
+            },
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `${systemPrompt}\n\nRecent conversation:\n${conversationLines}\nLearner: ${userText}`,
+                  },
+                ],
+              },
+            ],
+          }),
+        }
+      );
+
+      if (geminiRes.ok) {
+        const json = (await geminiRes.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (rawText) {
+          const parsed = JSON.parse(rawText) as Partial<GuidedChatResponse>;
+          return NextResponse.json(
+            {
+              reply: parsed.reply || 'Great! Could you tell me a little more?',
+              hintIndonesian: parsed.hintIndonesian || 'Jawab dengan kalimat sederhana dalam bahasa Inggris.',
+              correction: parsed.correction ?? null,
+              suggestedReplies: Array.isArray(parsed.suggestedReplies)
+                ? parsed.suggestedReplies.slice(0, 3)
+                : ['Yes, I like it.', 'No, thank you.'],
+            } satisfies GuidedChatResponse,
+            { headers: buildRateLimitHeaders(rateLimit) }
+          );
+        }
+      }
+    } catch (err) {
+      console.warn('[Gemini Chat] Fallback failed:', err);
+    }
+  }
+
   return NextResponse.json(
     { error: 'Asisten percakapan AI sedang tidak tersedia. Silakan coba lagi sebentar.' },
     { status: 503 }

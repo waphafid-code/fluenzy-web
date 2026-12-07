@@ -6,12 +6,30 @@ export interface VerifiedSupabaseUser {
 }
 
 /**
- * Returns a server-side Supabase client using SUPABASE_SERVICE_ROLE_KEY (preferred)
- * or NEXT_PUBLIC_SUPABASE_ANON_KEY fallback.
+ * Returns a strict privileged admin client backed by SUPABASE_SERVICE_ROLE_KEY.
+ * Never falls back to NEXT_PUBLIC_SUPABASE_ANON_KEY so RLS bypass operations fail loudly with 503.
  */
 export function getSupabaseAdminClient(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+
+  if (!url || !serviceKey) {
+    return null;
+  }
+
+  return createClient(url, serviceKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+}
+
+function getSupabaseAuthClient(): SupabaseClient | null {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
 
   if (!url || !key) {
     return null;
@@ -39,7 +57,7 @@ export async function verifySupabaseUser(request: Request): Promise<VerifiedSupa
     return null;
   }
 
-  const client = getSupabaseAdminClient();
+  const client = getSupabaseAuthClient();
   if (!client) {
     return null;
   }
