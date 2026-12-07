@@ -7,14 +7,6 @@ interface ChatTurnMessage {
   content: string;
 }
 
-interface ChatRequestBody {
-  userText?: string;
-  cefrLevel?: string;
-  topic?: string;
-  mode?: string;
-  history?: ChatTurnMessage[];
-}
-
 export interface GuidedChatResponse {
   reply: string;
   hintIndonesian: string;
@@ -30,11 +22,43 @@ function normalizeChallengeType(
   return 'conversation';
 }
 
+function normalizeChatPayload(raw: unknown): GuidedChatResponse {
+  const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const reply =
+    typeof parsed.reply === 'string' && parsed.reply.trim()
+      ? parsed.reply.trim()
+      : 'Great! Could you tell me a little more?';
+  const hintIndonesian =
+    typeof parsed.hintIndonesian === 'string' && parsed.hintIndonesian.trim()
+      ? parsed.hintIndonesian.trim()
+      : 'Jawab dengan kalimat sederhana dalam bahasa Inggris.';
+  const correction =
+    typeof parsed.correction === 'string' && parsed.correction.trim()
+      ? parsed.correction.trim()
+      : null;
+  const suggestedReplies = Array.isArray(parsed.suggestedReplies)
+    ? parsed.suggestedReplies
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+        .slice(0, 3)
+    : ['Yes, I like it.', 'No, thank you.'];
+
+  return {
+    reply,
+    hintIndonesian,
+    correction,
+    suggestedReplies:
+      suggestedReplies.length > 0 ? suggestedReplies : ['Yes, I like it.', 'No, thank you.'],
+    challengeType: normalizeChallengeType(parsed.challengeType),
+  };
+}
+
 /**
  * POST /api/v1/chat
  * JWT-authenticated Guided AI Conversation endpoint scoped to the learner's CEFR level.
  */
 export async function POST(request: Request) {
+  try {
   const user = await verifySupabaseUser(request);
   if (!user) {
     return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
@@ -48,16 +72,39 @@ export async function POST(request: Request) {
     );
   }
 
-  const body = (await request.json().catch(() => ({}))) as ChatRequestBody;
-  const userText = (body.userText || '').trim();
+  const rawBody: unknown = await request.json().catch(() => null);
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json({ error: 'Format JSON tidak valid.' }, { status: 400 });
+  }
+  const body = rawBody as Record<string, unknown>;
+  const userText = typeof body.userText === 'string' ? body.userText.trim().slice(0, 1000) : '';
   if (!userText) {
     return NextResponse.json({ error: 'Teks percakapan tidak boleh kosong.' }, { status: 400 });
   }
 
-  const cefrLevel = ['A1', 'A2', 'B1', 'B2'].includes(body.cefrLevel || '') ? body.cefrLevel! : 'A1';
-  const topic = (body.topic || 'Everyday Conversation').slice(0, 80);
+  const cefrRaw = typeof body.cefrLevel === 'string' ? body.cefrLevel : '';
+  const cefrLevel = ['A1', 'A2', 'B1', 'B2'].includes(cefrRaw) ? cefrRaw : 'A1';
+  const topic = (
+    typeof body.topic === 'string' && body.topic.trim()
+      ? body.topic.trim()
+      : 'Everyday Conversation'
+  ).slice(0, 80);
   const mode = body.mode === 'reverse_quiz' ? 'reverse_quiz' : 'adaptive';
-  const history = Array.isArray(body.history) ? body.history.slice(-8) : [];
+  const history: ChatTurnMessage[] = Array.isArray(body.history)
+    ? body.history
+        .filter(
+          (item): item is { role?: unknown; content: string } =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as { content?: unknown }).content === 'string' &&
+            (item as { content: string }).content.trim().length > 0
+        )
+        .slice(-8)
+        .map((item) => ({
+          role: item.role === 'assistant' ? 'assistant' : 'user',
+          content: item.content.trim().slice(0, 1000),
+        }))
+    : [];
 
   const systemPrompt = `You are a friendly bilingual live-call English tutor guiding a ${cefrLevel} Indonesian learner practicing "${topic}" (active mode: ${mode}).
 Rules for natural bilingual adaptation:
@@ -107,19 +154,10 @@ Return ONLY valid JSON matching:
         };
         const rawContent = json.choices?.[0]?.message?.content;
         if (rawContent) {
-          const parsed = JSON.parse(rawContent) as Partial<GuidedChatResponse>;
-          return NextResponse.json(
-            {
-              reply: parsed.reply || 'Great! Could you tell me a little more?',
-              hintIndonesian: parsed.hintIndonesian || 'Jawab dengan kalimat sederhana dalam bahasa Inggris.',
-              correction: parsed.correction ?? null,
-              suggestedReplies: Array.isArray(parsed.suggestedReplies)
-                ? parsed.suggestedReplies.slice(0, 3)
-                : ['Yes, I like it.', 'No, thank you.'],
-              challengeType: normalizeChallengeType(parsed.challengeType),
-            } satisfies GuidedChatResponse,
-            { headers: buildRateLimitHeaders(rateLimit) }
-          );
+          const parsed: unknown = JSON.parse(rawContent);
+          return NextResponse.json(normalizeChatPayload(parsed), {
+            headers: buildRateLimitHeaders(rateLimit),
+          });
         }
       }
     } catch (err) {
@@ -135,7 +173,7 @@ Return ONLY valid JSON matching:
         .map((m) => `${m.role === 'assistant' ? 'Tutor' : 'Learner'}: ${m.content}`)
         .join('\n');
       const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -164,19 +202,10 @@ Return ONLY valid JSON matching:
         };
         const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
         if (rawText) {
-          const parsed = JSON.parse(rawText) as Partial<GuidedChatResponse>;
-          return NextResponse.json(
-            {
-              reply: parsed.reply || 'Great! Could you tell me a little more?',
-              hintIndonesian: parsed.hintIndonesian || 'Jawab dengan kalimat sederhana dalam bahasa Inggris.',
-              correction: parsed.correction ?? null,
-              suggestedReplies: Array.isArray(parsed.suggestedReplies)
-                ? parsed.suggestedReplies.slice(0, 3)
-                : ['Yes, I like it.', 'No, thank you.'],
-              challengeType: normalizeChallengeType(parsed.challengeType),
-            } satisfies GuidedChatResponse,
-            { headers: buildRateLimitHeaders(rateLimit) }
-          );
+          const parsed: unknown = JSON.parse(rawText);
+          return NextResponse.json(normalizeChatPayload(parsed), {
+            headers: buildRateLimitHeaders(rateLimit),
+          });
         }
       }
     } catch (err) {
@@ -188,4 +217,11 @@ Return ONLY valid JSON matching:
     { error: 'Asisten percakapan AI sedang tidak tersedia. Silakan coba lagi sebentar.' },
     { status: 503 }
   );
+  } catch (err) {
+    console.error('[Chat] Unhandled error:', err);
+    return NextResponse.json(
+      { error: 'Permintaan percakapan tidak dapat diproses.' },
+      { status: 400 }
+    );
+  }
 }

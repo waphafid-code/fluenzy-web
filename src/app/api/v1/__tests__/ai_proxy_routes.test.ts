@@ -241,4 +241,68 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     expect(sentSystemPrompt).toContain('reverse_quiz');
     vi.unstubAllGlobals();
   });
+
+  it('rejects null JSON body or non-string userText with 400 and filters malformed history items without 500', async () => {
+    mockVerifyUser.mockResolvedValue({ userId: 'user-123' });
+    process.env.GROQ_API_KEY = 'test-groq-key';
+
+    const nullRes = await chatPost(
+      new Request('http://localhost/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: 'null',
+      })
+    );
+    expect(nullRes.status).toBe(400);
+
+    const numUserTextRes = await chatPost(
+      new Request('http://localhost/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userText: 123 }),
+      })
+    );
+    expect(numUserTextRes.status).toBe(400);
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  reply: 'Bagus! Coba lagi.',
+                  hintIndonesian: 'Jawab pelan.',
+                  correction: 42,
+                  suggestedReplies: ['I am fine', 99],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const badHistoryRes = await chatPost(
+      new Request('http://localhost/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userText: 'Halo tutor',
+          history: [null, { role: 'user', content: 99 }, { role: 'assistant', content: 'Hi!' }],
+        }),
+      })
+    );
+
+    expect(badHistoryRes.status).toBe(200);
+    const json = (await badHistoryRes.json()) as {
+      correction: unknown;
+      suggestedReplies: unknown[];
+    };
+    expect(json.correction).toBeNull();
+    expect(json.suggestedReplies).toEqual(['I am fine']);
+    vi.unstubAllGlobals();
+  });
 });

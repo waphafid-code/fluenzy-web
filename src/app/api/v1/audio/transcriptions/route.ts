@@ -42,8 +42,12 @@ export async function POST(request: Request) {
       );
     }
 
-    const language = String(formData.get('language') || 'en').trim();
-    const isAutoLang = !language || language === 'auto';
+    const rawLanguage = formData.get('language');
+    const language =
+      typeof rawLanguage === 'string' && rawLanguage.trim()
+        ? rawLanguage.trim().toLowerCase()
+        : 'en';
+    const isAutoLang = language === 'auto';
     const groqKey = process.env.GROQ_API_KEY?.trim();
 
     if (groqKey) {
@@ -53,11 +57,6 @@ export async function POST(request: Request) {
         groqFormData.append('model', 'whisper-large-v3');
         if (!isAutoLang) {
           groqFormData.append('language', language);
-        } else {
-          groqFormData.append(
-            'prompt',
-            'Percakapan bilingual Bahasa Indonesia dan English.'
-          );
         }
         groqFormData.append('response_format', 'json');
 
