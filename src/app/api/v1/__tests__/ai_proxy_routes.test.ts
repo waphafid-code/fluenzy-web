@@ -58,6 +58,37 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     expect(json.error).toBeTruthy();
   });
 
+  it('omits forced language on Groq Whisper when language=auto for bilingual code-switching', async () => {
+    mockVerifyUser.mockResolvedValue({ userId: 'user-123' });
+    process.env.GROQ_API_KEY = 'test-groq-key';
+
+    let capturedLang: FormDataEntryValue | null = 'sentinel';
+    const fetchMock = vi.fn().mockImplementation(async (_url, init) => {
+      const sent = (init as RequestInit).body as FormData;
+      capturedLang = sent.get('language');
+      return new Response(JSON.stringify({ text: 'Saya mau pesan coffee' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const form = new FormData();
+    form.append('file', new Blob(['RIFFdata'], { type: 'audio/wav' }), 'audio.wav');
+    form.append('language', 'auto');
+
+    const res = await transcribePost(
+      new Request('http://localhost/api/v1/audio/transcriptions', {
+        method: 'POST',
+        body: form,
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(capturedLang).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   it('forwards targetAccent & speed on speech and returns 503 cleanly when providers are unavailable', async () => {
     mockVerifyUser.mockResolvedValue({ userId: 'user-123' });
     process.env.DISABLE_EDGE_TTS = '1';

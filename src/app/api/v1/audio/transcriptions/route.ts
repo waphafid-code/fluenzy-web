@@ -42,7 +42,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const language = String(formData.get('language') || 'en');
+    const language = String(formData.get('language') || 'en').trim();
+    const isAutoLang = !language || language === 'auto';
     const groqKey = process.env.GROQ_API_KEY?.trim();
 
     if (groqKey) {
@@ -50,7 +51,14 @@ export async function POST(request: Request) {
         const groqFormData = new FormData();
         groqFormData.append('file', audioBlob, 'audio.wav');
         groqFormData.append('model', 'whisper-large-v3');
-        groqFormData.append('language', language);
+        if (!isAutoLang) {
+          groqFormData.append('language', language);
+        } else {
+          groqFormData.append(
+            'prompt',
+            'Percakapan bilingual Bahasa Indonesia dan English.'
+          );
+        }
         groqFormData.append('response_format', 'json');
 
         const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -84,7 +92,11 @@ export async function POST(request: Request) {
               contents: [
                 {
                   parts: [
-                    { text: 'Transcribe the exact spoken words verbatim. Return ONLY the transcript text.' },
+                    {
+                      text: isAutoLang
+                          ? 'Transcribe the exact spoken words verbatim, preserving any mix of Indonesian and English accurately. Return ONLY the transcript text.'
+                          : 'Transcribe the exact spoken words verbatim. Return ONLY the transcript text.',
+                    },
                     { inlineData: { mimeType: 'audio/wav', data: base64Audio } },
                   ],
                 },
