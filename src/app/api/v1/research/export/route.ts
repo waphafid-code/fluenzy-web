@@ -33,7 +33,8 @@ async function fetchAllRows(
     const baseQuery = supabase
       .from(table)
       .select(columns)
-      .order('created_at', { ascending: true }) as unknown as {
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true }) as unknown as {
       range?: (
         from: number,
         to: number

@@ -310,14 +310,14 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
 
   it('reports boolean capability flags on /api/v1/health without exposing secret values', async () => {
     process.env.GROQ_API_KEY = 'secret-groq-token-123';
-    process.env.RESEARCHER_PIN = '240826';
+    process.env.RESEARCHER_PIN = '999999';
     delete process.env.GEMINI_API_KEY;
 
     const res = await healthGet();
     expect(res.status).toBe(200);
     const raw = await res.text();
     expect(raw).not.toContain('secret-groq-token-123');
-    expect(raw).not.toContain('240826');
+    expect(raw).not.toContain('999999');
 
     const json = JSON.parse(raw) as {
       status: string;
