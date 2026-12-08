@@ -18,6 +18,7 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     delete process.env.GEMINI_API_KEY;
     delete process.env.OPENROUTER_API_KEY;
     delete process.env.DISABLE_EDGE_TTS;
+    delete process.env.RESEARCHER_PIN;
   });
 
   it('rejects unauthenticated requests with 401 on transcriptions, speech, and chat', async () => {
