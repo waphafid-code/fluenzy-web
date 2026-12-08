@@ -71,10 +71,61 @@ describe('Task 3: PIN-Guarded Anonymized Thesis CSV Export', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toContain('text/csv');
     const csv = await res.text();
-    expect(csv).toContain('PARTICIPANT_01');
-    expect(csv).toContain('PARTICIPANT_02');
+    const susLines = csv.trim().split('\n');
+    const susId1 = susLines[1]?.split(',')[0] ?? '';
+    const susId2 = susLines[2]?.split(',')[0] ?? '';
+    expect(susId1).toMatch(/^"?PARTICIPANT_[A-F0-9]{8}"?$/);
+    expect(susId2).toMatch(/^"?PARTICIPANT_[A-F0-9]{8}"?$/);
+    expect(susId1).not.toBe(susId2);
     expect(csv).not.toContain('uuid-secret-user-1');
     expect(csv).toContain("\"'=cmd|calc!A0\"");
     expect(csv).toContain("\"'+Normal feedback\"");
+
+    // Reversed row order in diagnostic must still produce exact matching participant IDs
+    mockOrder.mockResolvedValue({
+      data: [
+        {
+          id: 'diag-2',
+          user_id: 'uuid-secret-user-2',
+          phase: 'pre',
+          score_percent: 62.5,
+          cefr_band: 'A2',
+          details: {
+            speaking_skipped: true,
+            objective_correct: 3,
+            objective_total: 4,
+            speaking_avg_accuracy: 0.0,
+          },
+          created_at: '2026-12-07T00:30:00Z',
+        },
+        {
+          id: 'diag-1',
+          user_id: 'uuid-secret-user-1',
+          phase: 'pre',
+          score_percent: 85.0,
+          cefr_band: 'B1',
+          details: {
+            speaking_skipped: false,
+            objective_correct: 4,
+            objective_total: 4,
+            speaking_avg_accuracy: 0.8,
+          },
+          created_at: '2026-12-07T01:30:00Z',
+        },
+      ],
+      error: null,
+    });
+
+    const diagRes = await exportGet(
+      new Request('http://localhost/api/v1/research/export?dataset=diagnostic', {
+        headers: { 'x-researcher-pin': '240826' },
+      })
+    );
+    expect(diagRes.status).toBe(200);
+    const diagCsv = await diagRes.text();
+    const diagLines = diagCsv.trim().split('\n');
+    expect(diagLines[0]).toContain('speaking_skipped,objective_correct,objective_total,speaking_avg_accuracy');
+    expect(diagLines[1]?.split(',')[0]).toBe(susId2);
+    expect(diagLines[2]?.split(',')[0]).toBe(susId1);
   });
 });

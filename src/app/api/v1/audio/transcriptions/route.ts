@@ -62,6 +62,7 @@ export async function POST(request: Request) {
 
         const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
           method: 'POST',
+          signal: AbortSignal.timeout(6500),
           headers: { Authorization: `Bearer ${groqKey}` },
           body: groqFormData,
         });

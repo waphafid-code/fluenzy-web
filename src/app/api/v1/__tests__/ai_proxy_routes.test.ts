@@ -332,4 +332,32 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     expect(json.capabilities?.geminiConfigured).toBe(false);
     expect(json.capabilities?.researcherPinConfigured).toBe(true);
   });
+
+  it('attaches an AbortSignal timeout to Groq fetch calls in chat so Gemini fallback stays reachable', async () => {
+    mockVerifyUser.mockResolvedValue({ userId: 'user-123' });
+    process.env.GROQ_API_KEY = 'test-groq-key';
+
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn().mockImplementation(async (_url, init) => {
+      capturedSignal = (init as RequestInit).signal as AbortSignal | undefined;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ reply: 'Hi!', hintIndonesian: 'Jawab.' }) } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await chatPost(
+      new Request('http://localhost/api/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userText: 'Hello' }),
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(capturedSignal).toBeDefined();
+    vi.unstubAllGlobals();
+  });
 });
