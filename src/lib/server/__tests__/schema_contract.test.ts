@@ -32,4 +32,28 @@ describe('Supabase Rebuild Schema Contract', () => {
 
     expect(sql).toContain('auth.uid() = user_id');
   });
+
+  it('enforces append-only RLS on research/telemetry tables, uniqueness constraints, and domain CHECKs', () => {
+    const hardeningPath = path.resolve(
+      process.cwd(),
+      '..',
+      'supabase',
+      'migrations',
+      '20261208_security_rls_hardening.sql'
+    );
+    expect(fs.existsSync(hardeningPath)).toBe(true);
+    const hardenedSql = fs.readFileSync(hardeningPath, 'utf8');
+
+    expect(hardenedSql).toContain('TO authenticated');
+    expect(hardenedSql).toMatch(/UNIQUE\s*\(\s*user_id\s*,\s*phase\s*\)/i);
+    expect(hardenedSql).toMatch(/UNIQUE\s*\(\s*user_id\s*\)/i);
+    expect(hardenedSql).toContain("cefr_level IN ('A1', 'A2', 'B1', 'B2')");
+    expect(hardenedSql).toContain("audio_accent IN ('us', 'uk', 'au')");
+    expect(hardenedSql).toContain("voice_gender IN ('male', 'female')");
+    expect(hardenedSql).toContain('jsonb_array_length(responses) = 10');
+    expect(hardenedSql).toMatch(/DROP POLICY IF EXISTS\s+attempt_logs_update_own/i);
+    expect(hardenedSql).toMatch(/DROP POLICY IF EXISTS\s+diagnostic_assessments_delete_own/i);
+    expect(hardenedSql).toMatch(/DROP POLICY IF EXISTS\s+sus_evaluations_delete_own/i);
+    expect(hardenedSql).toMatch(/CREATE TRIGGER\s+trg_profiles_guard/i);
+  });
 });
