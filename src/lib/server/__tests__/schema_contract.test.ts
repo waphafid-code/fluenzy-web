@@ -69,7 +69,11 @@ describe('Supabase Rebuild Schema Contract', () => {
     const gradeASql = fs.readFileSync(gradeAPath, 'utf8');
 
     expect(gradeASql).toContain('gems_updated_at');
+    expect(gradeASql).toMatch(/ALTER COLUMN\s+gems_updated_at\s+SET\s+NOT\s+NULL/i);
+    expect(gradeASql).toMatch(/DROP POLICY IF EXISTS\s+user_stats_delete_own/i);
     expect(gradeASql).toMatch(/CREATE OR REPLACE FUNCTION\s+public\.enforce_user_stats_sanity/i);
+    expect(gradeASql).toContain('NEW.xp < OLD.xp');
+    expect(gradeASql).toContain("INTERVAL '5 minutes'");
     expect(gradeASql).toMatch(/CREATE TRIGGER\s+trg_user_stats_sanity/i);
     expect(gradeASql).toContain("ERRCODE = '23514'");
   });

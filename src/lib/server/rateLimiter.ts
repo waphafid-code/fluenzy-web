@@ -187,11 +187,31 @@ export async function checkRateLimitDistributed(
       return checkRateLimit(identifier, maxRequests, windowMs);
     }
 
-    const payload = (await response.json()) as Array<{ result?: number | string }>;
+    const payload = (await response.json()) as Array<{
+      result?: number | string;
+      error?: unknown;
+    }>;
+    if (payload?.[1]?.error != null) {
+      return checkRateLimit(identifier, maxRequests, windowMs);
+    }
+
     const count = Number(payload?.[0]?.result);
     const pttlRaw = Number(payload?.[2]?.result);
     if (!Number.isFinite(count) || count < 1) {
       return checkRateLimit(identifier, maxRequests, windowMs);
+    }
+
+    if (pttlRaw === -1) {
+      // Heal existing key without TTL so a Redis key never locks a user permanently.
+      await fetch(`${normalizedUrl}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${redisToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['PEXPIRE', key, windowMs]),
+        signal: AbortSignal.timeout(1000),
+      }).catch(() => null);
     }
 
     const ttlMs = Number.isFinite(pttlRaw) && pttlRaw > 0 ? pttlRaw : windowMs;

@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import {
   buildRateLimitHeaders,
   checkRateLimitDistributed,
-  getClientIp,
   type RateLimitResult,
 } from '@/lib/server/rateLimiter';
 import { verifySupabaseUser, type VerifiedSupabaseUser } from '@/lib/server/supabaseAuth';
@@ -39,7 +38,7 @@ export async function requireAuthenticatedAndRateLimited(
   }
 
   const limit = user.isAnonymous ? config.anonymousLimit : config.standardLimit;
-  const key = `${config.prefix}:${user.userId}:${getClientIp(request)}`;
+  const key = `${config.prefix}:${user.userId}`;
   const rateLimit = await checkRateLimitDistributed(
     key,
     limit,

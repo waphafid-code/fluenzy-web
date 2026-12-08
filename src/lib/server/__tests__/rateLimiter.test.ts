@@ -133,6 +133,44 @@ describe('Sliding Window Rate Limiter Engine', () => {
       expect(res.isAllowed).toBe(true);
       expect(res.remaining).toBe(2);
     });
+
+    it('falls back cleanly when Redis pipeline reports PEXPIRE error and heals missing PTTL (-1)', async () => {
+      process.env.UPSTASH_REDIS_REST_URL = 'https://redis.upstash.example';
+      process.env.UPSTASH_REDIS_REST_TOKEN = 'upstash-secret-token';
+
+      const fetchMock = vi
+        .fn()
+        // First pipeline: PEXPIRE error -> degraded -> fall back to local limiter
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify([
+              { result: 1 },
+              { error: 'ERR syntax error' },
+              { result: -1 },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+        // Second call: valid count=1 but PTTL=-1 -> triggers async PEXPIRE repair call
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify([{ result: 1 }, { result: 0 }, { result: -1 }]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ result: 1 }), { status: 200 })
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const degraded = await checkRateLimitDistributed('chat:err', 4, 60000);
+      expect(degraded.isAllowed).toBe(true);
+      expect(degraded.limit).toBe(4);
+
+      const healed = await checkRateLimitDistributed('chat:no-ttl', 4, 60000);
+      expect(healed.isAllowed).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
   });
 });
 

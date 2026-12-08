@@ -115,7 +115,13 @@ export async function POST(request: Request) {
                         ? 'Transcribe the exact spoken words verbatim, preserving any mix of Indonesian and English accurately. Return ONLY the transcript text.'
                         : 'Transcribe the exact spoken words verbatim. Return ONLY the transcript text.',
                   },
-                  { inlineData: { mimeType: 'audio/wav', data: base64Audio } },
+                    {
+                      inlineData: {
+                        mimeType:
+                          mime && mime !== 'application/octet-stream' ? mime : 'audio/wav',
+                        data: base64Audio,
+                      },
+                    },
                 ],
               },
             ],
