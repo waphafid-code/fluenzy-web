@@ -9,6 +9,7 @@ vi.mock('@/lib/server/supabaseAuth', () => ({
 import { POST as transcribePost } from '../audio/transcriptions/route';
 import { POST as speechPost } from '../audio/speech/route';
 import { POST as chatPost } from '../chat/route';
+import { GET as healthGet } from '../health/route';
 
 describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
   beforeEach(() => {
@@ -304,5 +305,30 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     expect(json.correction).toBeNull();
     expect(json.suggestedReplies).toEqual(['I am fine']);
     vi.unstubAllGlobals();
+  });
+
+  it('reports boolean capability flags on /api/v1/health without exposing secret values', async () => {
+    process.env.GROQ_API_KEY = 'secret-groq-token-123';
+    process.env.RESEARCHER_PIN = '240826';
+    delete process.env.GEMINI_API_KEY;
+
+    const res = await healthGet();
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    expect(raw).not.toContain('secret-groq-token-123');
+    expect(raw).not.toContain('240826');
+
+    const json = JSON.parse(raw) as {
+      status: string;
+      capabilities?: {
+        groqConfigured: boolean;
+        geminiConfigured: boolean;
+        researcherPinConfigured: boolean;
+      };
+    };
+    expect(json.status).toBe('ok');
+    expect(json.capabilities?.groqConfigured).toBe(true);
+    expect(json.capabilities?.geminiConfigured).toBe(false);
+    expect(json.capabilities?.researcherPinConfigured).toBe(true);
   });
 });
