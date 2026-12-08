@@ -41,7 +41,8 @@ describe('Task 3: PIN-Guarded Anonymized Thesis CSV Export', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRange.mockReset();
-    process.env.RESEARCHER_PIN = '999999';
+    process.env.RESEARCHER_PIN = 'test-pin-123456';
+    delete process.env.EXPORT_ANONYMIZATION_SALT;
   });
 
   it('rejects requests without valid x-researcher-pin with 403', async () => {
@@ -83,7 +84,7 @@ describe('Task 3: PIN-Guarded Anonymized Thesis CSV Export', () => {
 
     const res = await exportGet(
       new Request('http://localhost/api/v1/research/export?dataset=sus', {
-        headers: { 'x-researcher-pin': '999999' },
+        headers: { 'x-researcher-pin': 'test-pin-123456' },
       })
     );
 
@@ -137,7 +138,7 @@ describe('Task 3: PIN-Guarded Anonymized Thesis CSV Export', () => {
 
     const diagRes = await exportGet(
       new Request('http://localhost/api/v1/research/export?dataset=diagnostic', {
-        headers: { 'x-researcher-pin': '999999' },
+        headers: { 'x-researcher-pin': 'test-pin-123456' },
       })
     );
     expect(diagRes.status).toBe(200);
@@ -179,15 +180,55 @@ describe('Task 3: PIN-Guarded Anonymized Thesis CSV Export', () => {
 
     const res = await exportGet(
       new Request('http://localhost/api/v1/research/export?dataset=attempts', {
-        headers: { 'x-researcher-pin': '999999' },
+        headers: { 'x-researcher-pin': 'test-pin-123456' },
       })
     );
 
     expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toContain('no-store');
     expect(mockRange).toHaveBeenNthCalledWith(1, 0, 999);
     expect(mockRange).toHaveBeenNthCalledWith(2, 1000, 1999);
     const csv = await res.text();
     const lines = csv.trim().split('\n');
     expect(lines.length).toBe(1002); // header + 1001 rows
+  });
+
+  it('rejects unknown dataset with 400, enforces >=8 char PIN, decouples anonymization salt, and hides raw DB errors', async () => {
+    process.env.RESEARCHER_PIN = 'short';
+    const resShortPin = await exportGet(
+      new Request('http://localhost/api/v1/research/export?dataset=sus', {
+        headers: { 'x-researcher-pin': 'short' },
+      })
+    );
+    expect(resShortPin.status).toBe(403);
+
+    process.env.RESEARCHER_PIN = 'test-pin-123456';
+    const resBadDataset = await exportGet(
+      new Request('http://localhost/api/v1/research/export?dataset=unknown_table', {
+        headers: { 'x-researcher-pin': 'test-pin-123456' },
+      })
+    );
+    expect(resBadDataset.status).toBe(400);
+
+    mockOrder.mockResolvedValue({ data: null, error: { message: 'secret schema detail: column xyz missing' } });
+    const resDbErr = await exportGet(
+      new Request('http://localhost/api/v1/research/export?dataset=sus', {
+        headers: { 'x-researcher-pin': 'test-pin-123456' },
+      })
+    );
+    expect(resDbErr.status).toBe(500);
+    const errText = await resDbErr.text();
+    expect(errText).not.toContain('secret schema detail');
+
+    // Decoupled salt keeps participant IDs stable when rotating PIN
+    process.env.EXPORT_ANONYMIZATION_SALT = 'fixed-thesis-salt-abcdef';
+    mockOrder.mockResolvedValue({
+      data: [{ id: 's1', user_id: 'uid-abc', sus_score: 80, responses: [4], feedback_text: '', created_at: '2026-12-08T00:00:00Z' }],
+      error: null,
+    });
+    const exp1 = await (await exportGet(new Request('http://localhost/api/v1/research/export?dataset=sus', { headers: { 'x-researcher-pin': 'test-pin-123456' } }))).text();
+    process.env.RESEARCHER_PIN = 'rotated-pin-789012';
+    const exp2 = await (await exportGet(new Request('http://localhost/api/v1/research/export?dataset=sus', { headers: { 'x-researcher-pin': 'rotated-pin-789012' } }))).text();
+    expect(exp1.trim().split('\n')[1]?.split(',')[0]).toBe(exp2.trim().split('\n')[1]?.split(',')[0]);
   });
 });

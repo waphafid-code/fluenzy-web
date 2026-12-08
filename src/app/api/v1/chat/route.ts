@@ -64,7 +64,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
   }
 
-  const rateLimit = checkRateLimit(`chat:${user.userId}:${getClientIp(request)}`, 30, 60000);
+  const chatLimit = user.isAnonymous ? 15 : 30;
+  const rateLimit = checkRateLimit(`chat:${user.userId}:${getClientIp(request)}`, chatLimit, 60000);
   if (!rateLimit.isAllowed) {
     return NextResponse.json(
       { error: 'Batas percakapan AI terlampaui. Tunggu sebentar.' },
@@ -86,12 +87,13 @@ export async function POST(request: Request) {
   const cefrLevel = ['A1', 'A2', 'B1', 'B2'].includes(cefrRaw) ? cefrRaw : 'A1';
   const topic = (
     typeof body.topic === 'string' && body.topic.trim()
-      ? body.topic.trim()
+      ? body.topic.replace(/[\r\n\t]+/g, ' ').trim()
       : 'Everyday Conversation'
   ).slice(0, 80);
   const mode = body.mode === 'reverse_quiz' ? 'reverse_quiz' : 'adaptive';
   const history: ChatTurnMessage[] = Array.isArray(body.history)
     ? body.history
+        .slice(-16)
         .filter(
           (item): item is { role?: unknown; content: string } =>
             Boolean(item) &&
@@ -162,7 +164,7 @@ Return ONLY valid JSON matching:
         }
       }
     } catch (err) {
-      console.warn('[Groq Chat] Proxy failed:', err);
+      console.warn('[Groq Chat] Proxy failed:', err instanceof Error ? err.message : 'unknown');
     }
   }
 
@@ -170,27 +172,31 @@ Return ONLY valid JSON matching:
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
     try {
-      const conversationLines = history
-        .map((m) => `${m.role === 'assistant' ? 'Tutor' : 'Learner'}: ${m.content}`)
-        .join('\n');
       const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(6500),
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': geminiKey,
+          },
           body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: systemPrompt }],
+            },
             generationConfig: {
               temperature: 0.4,
               responseMimeType: 'application/json',
             },
             contents: [
+              ...history.map((m) => ({
+                role: m.role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: m.content }],
+              })),
               {
                 role: 'user',
-                parts: [
-                  {
-                    text: `${systemPrompt}\n\nRecent conversation:\n${conversationLines}\nLearner: ${userText}`,
-                  },
-                ],
+                parts: [{ text: userText }],
               },
             ],
           }),
@@ -210,7 +216,7 @@ Return ONLY valid JSON matching:
         }
       }
     } catch (err) {
-      console.warn('[Gemini Chat] Fallback failed:', err);
+      console.warn('[Gemini Chat] Fallback failed:', err instanceof Error ? err.message : 'unknown');
     }
   }
 
@@ -219,7 +225,7 @@ Return ONLY valid JSON matching:
     { status: 503 }
   );
   } catch (err) {
-    console.error('[Chat] Unhandled error:', err);
+    console.error('[Chat] Unhandled error:', err instanceof Error ? err.message : 'unknown');
     return NextResponse.json(
       { error: 'Permintaan percakapan tidak dapat diproses.' },
       { status: 400 }

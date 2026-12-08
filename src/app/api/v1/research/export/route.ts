@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { escapeCsvCell } from '@/lib/server/csvSanitizer';
+import { verifyResearcherPin } from '@/lib/server/pinAuth';
 import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
 import { getSupabaseAdminClient } from '@/lib/server/supabaseAuth';
 
@@ -10,6 +11,8 @@ interface RowRecord {
 }
 
 const PAGE_SIZE = 1000;
+const MAX_EXPORT_ROWS = 50000;
+const ALLOWED_DATASETS = new Set(['diagnostic', 'sus', 'attempts']);
 
 function anonymizeUserId(uid: unknown, salt: string): string {
   const clean = typeof uid === 'string' && uid.trim() ? uid.trim() : 'unknown';
@@ -55,13 +58,17 @@ async function fetchAllRows(
     }
     const batch = result.data || [];
     allRows.push(...batch);
-    if (typeof baseQuery.range !== 'function' || batch.length < PAGE_SIZE) {
+    if (
+      typeof baseQuery.range !== 'function' ||
+      batch.length < PAGE_SIZE ||
+      allRows.length >= MAX_EXPORT_ROWS
+    ) {
       break;
     }
     offset += PAGE_SIZE;
   }
 
-  return { rows: allRows, errorMessage: null };
+  return { rows: allRows.slice(0, MAX_EXPORT_ROWS), errorMessage: null };
 }
 
 function buildCsvResponse(
@@ -79,6 +86,7 @@ function buildCsvResponse(
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
+      'Cache-Control': 'no-store',
       ...buildRateLimitHeaders(rateLimit),
     },
   });
@@ -98,11 +106,10 @@ export async function GET(request: Request) {
   }
 
   const configuredPin = (process.env.RESEARCHER_PIN || '').trim();
-  const providedPin = (request.headers.get('x-researcher-pin') || '').trim();
-
-  if (!configuredPin || providedPin !== configuredPin) {
+  if (!verifyResearcherPin(request, configuredPin, { minLength: 8 })) {
     return NextResponse.json({ error: 'PIN peneliti tidak valid.' }, { status: 403 });
   }
+  const exportSalt = (process.env.EXPORT_ANONYMIZATION_SALT || configuredPin).trim();
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -114,6 +121,9 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const dataset = searchParams.get('dataset') || 'diagnostic';
+  if (!ALLOWED_DATASETS.has(dataset)) {
+    return NextResponse.json({ error: 'Dataset ekspor tidak dikenal.' }, { status: 400 });
+  }
 
   try {
     if (dataset === 'sus') {
@@ -123,14 +133,15 @@ export async function GET(request: Request) {
         'id, user_id, sus_score, responses, feedback_text, created_at'
       );
       if (errorMessage) {
-        return NextResponse.json({ error: errorMessage }, { status: 500 });
+        console.error('[export sus] DB error:', errorMessage);
+        return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
       }
 
       return buildCsvResponse(
         'fluenzy_sus_evaluations.csv',
         ['participant_id', 'sus_score', 'responses_json', 'feedback_text', 'created_at'],
         rows.map((r) => [
-          anonymizeUserId(r.user_id, configuredPin),
+          anonymizeUserId(r.user_id, exportSalt),
           r.sus_score,
           JSON.stringify(r.responses ?? []),
           r.feedback_text ?? '',
@@ -147,14 +158,15 @@ export async function GET(request: Request) {
         'user_id, stage_id, exercise_type, is_correct, accuracy, response_time_ms, created_at'
       );
       if (errorMessage) {
-        return NextResponse.json({ error: errorMessage }, { status: 500 });
+        console.error('[export attempts] DB error:', errorMessage);
+        return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
       }
 
       return buildCsvResponse(
         'fluenzy_attempt_logs.csv',
         ['participant_id', 'stage_id', 'exercise_type', 'is_correct', 'accuracy', 'response_time_ms', 'created_at'],
         rows.map((r) => [
-          anonymizeUserId(r.user_id, configuredPin),
+          anonymizeUserId(r.user_id, exportSalt),
           r.stage_id,
           r.exercise_type,
           r.is_correct,
@@ -172,7 +184,8 @@ export async function GET(request: Request) {
       'id, user_id, phase, score_percent, cefr_band, details, created_at'
     );
     if (errorMessage) {
-      return NextResponse.json({ error: errorMessage }, { status: 500 });
+      console.error('[export diagnostic] DB error:', errorMessage);
+      return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
     }
 
     return buildCsvResponse(
@@ -194,7 +207,7 @@ export async function GET(request: Request) {
             ? (r.details as Record<string, unknown>)
             : {};
         return [
-          anonymizeUserId(r.user_id, configuredPin),
+          anonymizeUserId(r.user_id, exportSalt),
           r.phase,
           r.score_percent,
           r.cefr_band,

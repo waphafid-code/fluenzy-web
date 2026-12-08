@@ -26,17 +26,6 @@ function addWavHeader(pcmBuffer: Buffer, sampleRate = 44100, numChannels = 1, bi
   return Buffer.concat([header, pcmBuffer]);
 }
 
-interface SpeechRequestBody {
-  input?: string;
-  text?: string;
-  lang?: string;
-  targetAccent?: string;
-  speed?: number;
-  voiceGender?: string;
-  voice?: string;
-  model?: string;
-}
-
 function resolveEdgeVoice(params: {
   lang: 'en' | 'id';
   targetAccent: 'us' | 'uk' | 'au';
@@ -170,8 +159,13 @@ async function synthesizeWithOpenRouter(params: {
     return null;
   }
 
-  const models = params.preferredModel
-    ? [params.preferredModel]
+  const allowedModels = new Set(['fish-audio/s3-pro:free', 'heygen/heygen-voice-turbo']);
+  const safePreferred =
+    params.preferredModel && allowedModels.has(params.preferredModel)
+      ? params.preferredModel
+      : undefined;
+  const models = safePreferred
+    ? [safePreferred]
     : ['fish-audio/s3-pro:free', 'heygen/heygen-voice-turbo'];
 
   const accentVoice =
@@ -244,7 +238,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
   }
 
-  const rateLimit = checkRateLimit(`tts:${user.userId}:${getClientIp(request)}`, 40, 60000);
+  const limit = user.isAnonymous ? 20 : 40;
+  const rateLimit = checkRateLimit(`tts:${user.userId}:${getClientIp(request)}`, limit, 60000);
   if (!rateLimit.isAllowed) {
     return NextResponse.json(
       { error: 'Batas kuota audio TTS terlampaui.' },
@@ -253,19 +248,30 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json().catch(() => ({}))) as SpeechRequestBody;
-    const rawInput = body.input || body.text || '';
-    if (!rawInput.trim()) {
-      return NextResponse.json({ error: "Field 'input' must not be empty" }, { status: 400 });
+    const rawBody: unknown = await request.json().catch(() => null);
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return NextResponse.json({ error: 'Format JSON tidak valid.' }, { status: 400 });
+    }
+    const body = rawBody as Record<string, unknown>;
+    const rawInput =
+      typeof body.input === 'string'
+        ? body.input
+        : typeof body.text === 'string'
+          ? body.text
+          : null;
+    if (!rawInput || !rawInput.trim()) {
+      return NextResponse.json({ error: "Field 'input' must be a non-empty string" }, { status: 400 });
     }
 
     const cleanText = rawInput.replace(/[*#_~]/g, ' ').substring(0, 500).trim();
     const lang: 'en' | 'id' = body.lang === 'id' ? 'id' : 'en';
-    const targetAccent: 'us' | 'uk' | 'au' = ['us', 'uk', 'au'].includes(body.targetAccent || '')
-      ? (body.targetAccent as 'us' | 'uk' | 'au')
+    const rawAccent = typeof body.targetAccent === 'string' ? body.targetAccent : '';
+    const targetAccent: 'us' | 'uk' | 'au' = ['us', 'uk', 'au'].includes(rawAccent)
+      ? (rawAccent as 'us' | 'uk' | 'au')
       : 'us';
     const voiceGender: 'male' | 'female' = body.voiceGender === 'female' ? 'female' : 'male';
     const speed = Math.max(0.65, Math.min(1.25, Number(body.speed) || 1.0));
+    const safeVoice = typeof body.voice === 'string' ? body.voice.trim().slice(0, 40) : undefined;
 
     // Tier 1: Microsoft Edge Neural TTS
     const edgeVoice = resolveEdgeVoice({ lang, targetAccent, voiceGender });
@@ -309,8 +315,8 @@ export async function POST(request: Request) {
       text: cleanText,
       targetAccent,
       speed,
-      preferredModel: body.model || process.env.OPENROUTER_TTS_MODEL,
-      preferredVoice: body.voice,
+      preferredModel: process.env.OPENROUTER_TTS_MODEL?.trim() || undefined,
+      preferredVoice: safeVoice,
     });
     if (openRouterResult) {
       return new Response(openRouterResult.buffer as unknown as BodyInit, {
@@ -330,15 +336,7 @@ export async function POST(request: Request) {
       { status: 503 }
     );
   } catch (error) {
-    console.error('[/api/v1/audio/speech] Error:', error);
+    console.error('[/api/v1/audio/speech] Error:', error instanceof Error ? error.message : 'unknown');
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
   }
-}
-
-export async function GET() {
-  return NextResponse.json({
-    status: 'online',
-    service: 'Fluenzy Cloud TTS Proxy',
-    mode: 'JWT Authenticated Multi-Tier',
-  });
 }

@@ -12,7 +12,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
   }
 
-  const rateLimit = checkRateLimit(`stt:${user.userId}:${getClientIp(request)}`, 30, 60000);
+  const sttLimit = user.isAnonymous ? 15 : 30;
+  const rateLimit = checkRateLimit(`stt:${user.userId}:${getClientIp(request)}`, sttLimit, 60000);
   if (!rateLimit.isAllowed) {
     return NextResponse.json(
       { error: 'Batas kuota transkripsi audio terlampaui. Silakan tunggu sebentar.' },
@@ -42,11 +43,31 @@ export async function POST(request: Request) {
       );
     }
 
+    const mime = (audioBlob.type || '').toLowerCase();
+    const allowedMimes = new Set([
+      '',
+      'application/octet-stream',
+      'audio/wav',
+      'audio/wave',
+      'audio/x-wav',
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/mp4',
+      'audio/webm',
+      'audio/ogg',
+    ]);
+    if (!allowedMimes.has(mime)) {
+      return NextResponse.json({ error: 'Tipe file audio tidak didukung.' }, { status: 400 });
+    }
+
     const rawLanguage = formData.get('language');
     const language =
       typeof rawLanguage === 'string' && rawLanguage.trim()
         ? rawLanguage.trim().toLowerCase()
         : 'en';
+    if (!['en', 'id', 'auto'].includes(language)) {
+      return NextResponse.json({ error: 'Parameter bahasa tidak valid.' }, { status: 400 });
+    }
     const isAutoLang = language === 'auto';
     const groqKey = process.env.GROQ_API_KEY?.trim();
 
@@ -75,7 +96,7 @@ export async function POST(request: Request) {
           );
         }
       } catch (whisperErr) {
-        console.warn('[Groq Whisper] Proxy error, trying fallback:', whisperErr);
+        console.warn('[Groq Whisper] Proxy error, trying fallback:', whisperErr instanceof Error ? whisperErr.message : 'unknown');
       }
     }
 
@@ -84,10 +105,14 @@ export async function POST(request: Request) {
       try {
         const base64Audio = Buffer.from(await audioBlob.arrayBuffer()).toString('base64');
         const geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(6500),
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': geminiKey,
+            },
             body: JSON.stringify({
               contents: [
                 {
@@ -116,7 +141,7 @@ export async function POST(request: Request) {
           );
         }
       } catch (gemErr) {
-        console.warn('[Gemini STT] Fallback failed:', gemErr);
+        console.warn('[Gemini STT] Fallback failed:', gemErr instanceof Error ? gemErr.message : 'unknown');
       }
     }
 
@@ -125,7 +150,7 @@ export async function POST(request: Request) {
       { status: 503 }
     );
   } catch (error) {
-    console.error('Error in audio transcription API:', error);
+    console.error('Error in audio transcription API:', error instanceof Error ? error.message : 'unknown');
     return NextResponse.json({ error: 'Gagal memproses transkripsi audio.' }, { status: 500 });
   }
 }
