@@ -53,6 +53,38 @@ function normalizeChatPayload(raw: unknown): GuidedChatResponse {
   };
 }
 
+function buildGeminiContents(
+  history: ChatTurnMessage[],
+  userText: string
+): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> {
+  const combined: Array<{ role: 'user' | 'model'; text: string }> = [
+    ...history.map((m) => ({
+      role: (m.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+      text: m.content,
+    })),
+    { role: 'user', text: userText },
+  ];
+
+  const merged: Array<{ role: 'user' | 'model'; text: string }> = [];
+  for (const turn of combined) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === turn.role) {
+      prev.text = `${prev.text}\n${turn.text}`;
+    } else {
+      merged.push({ role: turn.role, text: turn.text });
+    }
+  }
+
+  if (merged.length > 0 && merged[0].role === 'model') {
+    merged.unshift({ role: 'user', text: 'Halo Tutor, mari mulai latihan.' });
+  }
+
+  return merged.map((m) => ({
+    role: m.role,
+    parts: [{ text: m.text }],
+  }));
+}
+
 /**
  * POST /api/v1/chat
  * JWT-authenticated Guided AI Conversation endpoint scoped to the learner's CEFR level.
@@ -189,16 +221,7 @@ Return ONLY valid JSON matching:
               temperature: 0.4,
               responseMimeType: 'application/json',
             },
-            contents: [
-              ...history.map((m) => ({
-                role: m.role === 'assistant' ? 'model' : 'user',
-                parts: [{ text: m.content }],
-              })),
-              {
-                role: 'user',
-                parts: [{ text: userText }],
-              },
-            ],
+            contents: buildGeminiContents(history, userText),
           }),
         }
       );

@@ -1,11 +1,23 @@
 import { NextResponse } from 'next/server';
 import { verifyResearcherPin } from '@/lib/server/pinAuth';
+import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
 
 const hasEnv = (name: string): boolean => Boolean(process.env[name]?.trim());
 
 export async function GET(request: Request) {
-  const configuredPin = process.env.RESEARCHER_PIN || '';
-  const includeCapabilities = verifyResearcherPin(request, configuredPin, { minLength: 8 });
+  const providedPinHeader = request.headers.get('x-researcher-pin');
+  let includeCapabilities = false;
+  if (providedPinHeader !== null) {
+    const rateLimit = checkRateLimit(`health-pin:${getClientIp(request)}`, 10, 60000);
+    if (!rateLimit.isAllowed) {
+      return NextResponse.json(
+        { error: 'Terlalu banyak percobaan PIN.' },
+        { status: 429, headers: buildRateLimitHeaders(rateLimit) }
+      );
+    }
+    const configuredPin = process.env.RESEARCHER_PIN || '';
+    includeCapabilities = verifyResearcherPin(request, configuredPin, { minLength: 8 });
+  }
 
   return NextResponse.json({
     status: 'ok',
