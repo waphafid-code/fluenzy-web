@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   checkRateLimit,
+  checkRateLimitDistributed,
   getClientIp,
   buildRateLimitHeaders,
   resetRateLimiter,
@@ -72,6 +73,66 @@ describe('Sliding Window Rate Limiter Engine', () => {
     expect(headersBlocked['X-RateLimit-Remaining']).toBe('0');
     expect(headersBlocked['Retry-After']).toBeDefined();
     expect(Number(headersBlocked['Retry-After'])).toBeGreaterThan(0);
+  });
+
+  describe('checkRateLimitDistributed', () => {
+    afterEach(() => {
+      delete process.env.UPSTASH_REDIS_REST_URL;
+      delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      vi.unstubAllGlobals();
+    });
+
+    it('falls back cleanly to in-memory limiter when Upstash env vars are missing', async () => {
+      const res = await checkRateLimitDistributed('dist-fallback', 2, 10000);
+      expect(res.isAllowed).toBe(true);
+      expect(res.remaining).toBe(1);
+    });
+
+    it('uses Upstash Redis REST pipeline when configured and enforces distributed quota', async () => {
+      process.env.UPSTASH_REDIS_REST_URL = 'https://redis.upstash.example';
+      process.env.UPSTASH_REDIS_REST_TOKEN = 'upstash-secret-token';
+
+      let incrCount = 0;
+      const fetchMock = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        expect(url).toBe('https://redis.upstash.example/pipeline');
+        expect((init?.headers as Record<string, string>)?.Authorization).toBe(
+          'Bearer upstash-secret-token'
+        );
+        incrCount += 1;
+        return new Response(
+          JSON.stringify([
+            { result: incrCount },
+            { result: 1 },
+            { result: 55000 },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const first = await checkRateLimitDistributed('chat:user1', 2, 60000);
+      expect(first.isAllowed).toBe(true);
+      expect(first.remaining).toBe(1);
+
+      const second = await checkRateLimitDistributed('chat:user1', 2, 60000);
+      expect(second.isAllowed).toBe(true);
+      expect(second.remaining).toBe(0);
+
+      const third = await checkRateLimitDistributed('chat:user1', 2, 60000);
+      expect(third.isAllowed).toBe(false);
+      expect(third.remaining).toBe(0);
+      expect(third.retryAfterSec).toBe(55);
+    });
+
+    it('falls back gracefully to in-memory limiter when Upstash returns network error', async () => {
+      process.env.UPSTASH_REDIS_REST_URL = 'https://redis.upstash.example';
+      process.env.UPSTASH_REDIS_REST_TOKEN = 'upstash-secret-token';
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ETIMEDOUT')));
+
+      const res = await checkRateLimitDistributed('chat:resilient', 3, 10000);
+      expect(res.isAllowed).toBe(true);
+      expect(res.remaining).toBe(2);
+    });
   });
 });
 

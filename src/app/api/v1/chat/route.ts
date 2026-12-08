@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
-import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
-import { verifySupabaseUser } from '@/lib/server/supabaseAuth';
+import { buildRateLimitHeaders } from '@/lib/server/rateLimiter';
+import {
+  callGeminiGenerateContent,
+  requireAuthenticatedAndRateLimited,
+} from '@/lib/server/aiProxyHelper';
 
 interface ChatTurnMessage {
   role: 'user' | 'assistant';
@@ -91,19 +94,14 @@ function buildGeminiContents(
  */
 export async function POST(request: Request) {
   try {
-  const user = await verifySupabaseUser(request);
-  if (!user) {
-    return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
-  }
-
-  const chatLimit = user.isAnonymous ? 15 : 30;
-  const rateLimit = checkRateLimit(`chat:${user.userId}:${getClientIp(request)}`, chatLimit, 60000);
-  if (!rateLimit.isAllowed) {
-    return NextResponse.json(
-      { error: 'Batas percakapan AI terlampaui. Tunggu sebentar.' },
-      { status: 429, headers: buildRateLimitHeaders(rateLimit) }
-    );
-  }
+  const guard = await requireAuthenticatedAndRateLimited(request, {
+    prefix: 'chat',
+    standardLimit: 30,
+    anonymousLimit: 15,
+    rateLimitMessage: 'Batas percakapan AI terlampaui. Tunggu sebentar.',
+  });
+  if (!guard.ok) return guard.response;
+  const { rateLimit } = guard;
 
   const rawBody: unknown = await request.json().catch(() => null);
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
@@ -204,27 +202,21 @@ Return ONLY valid JSON matching:
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
     try {
-      const geminiRes = await fetch(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
-        {
-          method: 'POST',
-          signal: AbortSignal.timeout(6500),
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': geminiKey,
+      const geminiRes = await callGeminiGenerateContent({
+        apiKey: geminiKey,
+        model: 'gemini-2.0-flash',
+        timeoutMs: 6500,
+        body: {
+          systemInstruction: {
+            parts: [{ text: systemPrompt }],
           },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: systemPrompt }],
-            },
-            generationConfig: {
-              temperature: 0.4,
-              responseMimeType: 'application/json',
-            },
-            contents: buildGeminiContents(history, userText),
-          }),
-        }
-      );
+          generationConfig: {
+            temperature: 0.4,
+            responseMimeType: 'application/json',
+          },
+          contents: buildGeminiContents(history, userText),
+        },
+      });
 
       if (geminiRes.ok) {
         const json = (await geminiRes.json()) as {

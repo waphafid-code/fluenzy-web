@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
-import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
-import { verifySupabaseUser } from '@/lib/server/supabaseAuth';
+import { buildRateLimitHeaders } from '@/lib/server/rateLimiter';
+import { requireAuthenticatedAndRateLimited } from '@/lib/server/aiProxyHelper';
 
 function addWavHeader(pcmBuffer: Buffer, sampleRate = 44100, numChannels = 1, bitDepth = 16): Buffer {
   const byteRate = (sampleRate * numChannels * bitDepth) / 8;
@@ -233,19 +233,14 @@ async function synthesizeWithOpenRouter(params: {
  * 1) Edge Neural Voices (US/UK/AU/ID) -> 2) Groq Orpheus (EN) -> 3) OpenRouter Audio
  */
 export async function POST(request: Request) {
-  const user = await verifySupabaseUser(request);
-  if (!user) {
-    return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
-  }
-
-  const limit = user.isAnonymous ? 20 : 40;
-  const rateLimit = checkRateLimit(`tts:${user.userId}:${getClientIp(request)}`, limit, 60000);
-  if (!rateLimit.isAllowed) {
-    return NextResponse.json(
-      { error: 'Batas kuota audio TTS terlampaui.' },
-      { status: 429, headers: buildRateLimitHeaders(rateLimit) }
-    );
-  }
+  const guard = await requireAuthenticatedAndRateLimited(request, {
+    prefix: 'tts',
+    standardLimit: 40,
+    anonymousLimit: 20,
+    rateLimitMessage: 'Batas kuota audio TTS terlampaui.',
+  });
+  if (!guard.ok) return guard.response;
+  const { rateLimit } = guard;
 
   try {
     const rawBody: unknown = await request.json().catch(() => null);

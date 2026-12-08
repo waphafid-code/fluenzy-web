@@ -148,4 +148,64 @@ export function resetRateLimiter(): void {
   rateLimitStore.clear();
 }
 
+/**
+ * Distributed rate limiter menggunakan Upstash Redis REST pipeline (`INCR` + `PEXPIRE` + `PTTL`)
+ * ketika `UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN` dikonfigurasi.
+ * Fallback otomatis ke in-memory sliding window (`checkRateLimit`) agar single-instance
+ * maupun local test tidak pernah gagal karena ketiadaan Redis.
+ */
+export async function checkRateLimitDistributed(
+  identifier: string,
+  maxRequests: number,
+  windowMs: number
+): Promise<RateLimitResult> {
+  const redisUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!redisUrl || !redisToken) {
+    return checkRateLimit(identifier, maxRequests, windowMs);
+  }
+
+  const normalizedUrl = redisUrl.replace(/\/+$/, '');
+  const key = `fluenzy:rl:${identifier}`;
+
+  try {
+    const response = await fetch(`${normalizedUrl}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${redisToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([
+        ['INCR', key],
+        ['PEXPIRE', key, windowMs, 'NX'],
+        ['PTTL', key],
+      ]),
+      signal: AbortSignal.timeout(1500),
+    });
+
+    if (!response.ok) {
+      return checkRateLimit(identifier, maxRequests, windowMs);
+    }
+
+    const payload = (await response.json()) as Array<{ result?: number | string }>;
+    const count = Number(payload?.[0]?.result);
+    const pttlRaw = Number(payload?.[2]?.result);
+    if (!Number.isFinite(count) || count < 1) {
+      return checkRateLimit(identifier, maxRequests, windowMs);
+    }
+
+    const ttlMs = Number.isFinite(pttlRaw) && pttlRaw > 0 ? pttlRaw : windowMs;
+    const isAllowed = count <= maxRequests;
+    return {
+      isAllowed,
+      limit: maxRequests,
+      remaining: Math.max(0, maxRequests - count),
+      resetTimeMs: Date.now() + ttlMs,
+      retryAfterSec: isAllowed ? 0 : Math.max(1, Math.ceil(ttlMs / 1000)),
+    };
+  } catch {
+    return checkRateLimit(identifier, maxRequests, windowMs);
+  }
+}
+
 

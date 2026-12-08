@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { verifyResearcherPin } from '@/lib/server/pinAuth';
-import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
+import { buildRateLimitHeaders, checkRateLimitDistributed, getClientIp } from '@/lib/server/rateLimiter';
 
 const hasEnv = (name: string): boolean => Boolean(process.env[name]?.trim());
 
@@ -8,7 +8,7 @@ export async function GET(request: Request) {
   const providedPinHeader = request.headers.get('x-researcher-pin');
   let includeCapabilities = false;
   if (providedPinHeader !== null) {
-    const rateLimit = checkRateLimit(`health-pin:${getClientIp(request)}`, 10, 60000);
+    const rateLimit = await checkRateLimitDistributed(`health-pin:${getClientIp(request)}`, 10, 60000);
     if (!rateLimit.isAllowed) {
       return NextResponse.json(
         { error: 'Terlalu banyak percobaan PIN.' },

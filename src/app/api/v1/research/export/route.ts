@@ -2,7 +2,12 @@ import { createHmac } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { escapeCsvCell } from '@/lib/server/csvSanitizer';
 import { verifyResearcherPin } from '@/lib/server/pinAuth';
-import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
+import {
+  buildRateLimitHeaders,
+  checkRateLimitDistributed,
+  getClientIp,
+  type RateLimitResult,
+} from '@/lib/server/rateLimiter';
 import { getSupabaseAdminClient } from '@/lib/server/supabaseAuth';
 
 interface RowRecord {
@@ -75,7 +80,7 @@ function buildCsvResponse(
   filename: string,
   header: string[],
   matrix: unknown[][],
-  rateLimit: ReturnType<typeof checkRateLimit>
+  rateLimit: RateLimitResult
 ): Response {
   const lines = [
     header.join(','),
@@ -97,7 +102,7 @@ function buildCsvResponse(
  * PIN-guarded anonymized CSV exporter backed by Supabase Service Role.
  */
 export async function GET(request: Request) {
-  const rateLimit = checkRateLimit(`export:${getClientIp(request)}`, 20, 60000);
+  const rateLimit = await checkRateLimitDistributed(`export:${getClientIp(request)}`, 20, 60000);
   if (!rateLimit.isAllowed) {
     return NextResponse.json(
       { error: 'Terlalu banyak permintaan ekspor data.' },

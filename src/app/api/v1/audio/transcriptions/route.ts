@@ -1,25 +1,23 @@
 import { NextResponse } from 'next/server';
-import { buildRateLimitHeaders, checkRateLimit, getClientIp } from '@/lib/server/rateLimiter';
-import { verifySupabaseUser } from '@/lib/server/supabaseAuth';
+import { buildRateLimitHeaders } from '@/lib/server/rateLimiter';
+import {
+  callGeminiGenerateContent,
+  requireAuthenticatedAndRateLimited,
+} from '@/lib/server/aiProxyHelper';
 
 /**
  * POST /api/v1/audio/transcriptions
  * JWT-authenticated Speech-to-Text proxy (Groq whisper-large-v3 + Gemini audio fallback).
  */
 export async function POST(request: Request) {
-  const user = await verifySupabaseUser(request);
-  if (!user) {
-    return NextResponse.json({ error: 'Autentikasi Supabase diperlukan.' }, { status: 401 });
-  }
-
-  const sttLimit = user.isAnonymous ? 15 : 30;
-  const rateLimit = checkRateLimit(`stt:${user.userId}:${getClientIp(request)}`, sttLimit, 60000);
-  if (!rateLimit.isAllowed) {
-    return NextResponse.json(
-      { error: 'Batas kuota transkripsi audio terlampaui. Silakan tunggu sebentar.' },
-      { status: 429, headers: buildRateLimitHeaders(rateLimit) }
-    );
-  }
+  const guard = await requireAuthenticatedAndRateLimited(request, {
+    prefix: 'stt',
+    standardLimit: 30,
+    anonymousLimit: 15,
+    rateLimitMessage: 'Batas kuota transkripsi audio terlampaui. Silakan tunggu sebentar.',
+  });
+  if (!guard.ok) return guard.response;
+  const { rateLimit } = guard;
 
   try {
     const formData = await request.formData();
@@ -104,31 +102,25 @@ export async function POST(request: Request) {
     if (geminiKey) {
       try {
         const base64Audio = Buffer.from(await audioBlob.arrayBuffer()).toString('base64');
-        const geminiRes = await fetch(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
-          {
-            method: 'POST',
-            signal: AbortSignal.timeout(6500),
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': geminiKey,
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    {
-                      text: isAutoLang
-                          ? 'Transcribe the exact spoken words verbatim, preserving any mix of Indonesian and English accurately. Return ONLY the transcript text.'
-                          : 'Transcribe the exact spoken words verbatim. Return ONLY the transcript text.',
-                    },
-                    { inlineData: { mimeType: 'audio/wav', data: base64Audio } },
-                  ],
-                },
-              ],
-            }),
-          }
-        );
+        const geminiRes = await callGeminiGenerateContent({
+          apiKey: geminiKey,
+          model: 'gemini-2.0-flash',
+          timeoutMs: 6500,
+          body: {
+            contents: [
+              {
+                parts: [
+                  {
+                    text: isAutoLang
+                        ? 'Transcribe the exact spoken words verbatim, preserving any mix of Indonesian and English accurately. Return ONLY the transcript text.'
+                        : 'Transcribe the exact spoken words verbatim. Return ONLY the transcript text.',
+                  },
+                  { inlineData: { mimeType: 'audio/wav', data: base64Audio } },
+                ],
+              },
+            ],
+          },
+        });
 
         if (geminiRes.ok) {
           const gemJson = (await geminiRes.json()) as {
