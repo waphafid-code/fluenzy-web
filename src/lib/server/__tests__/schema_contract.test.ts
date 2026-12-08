@@ -73,6 +73,7 @@ describe('Supabase Rebuild Schema Contract', () => {
     expect(gradeASql).toMatch(/DROP POLICY IF EXISTS\s+user_stats_delete_own/i);
     expect(gradeASql).toMatch(/CREATE OR REPLACE FUNCTION\s+public\.enforce_user_stats_sanity/i);
     expect(gradeASql).toContain('NEW.xp < OLD.xp');
+    expect(gradeASql).toContain('NEW.gems := OLD.gems');
     expect(gradeASql).toContain("INTERVAL '5 minutes'");
     expect(gradeASql).toMatch(/CREATE TRIGGER\s+trg_user_stats_sanity/i);
     expect(gradeASql).toContain("ERRCODE = '23514'");
