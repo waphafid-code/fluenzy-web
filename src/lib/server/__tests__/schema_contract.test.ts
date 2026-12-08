@@ -56,4 +56,21 @@ describe('Supabase Rebuild Schema Contract', () => {
     expect(hardenedSql).toMatch(/DROP POLICY IF EXISTS\s+sus_evaluations_delete_own/i);
     expect(hardenedSql).toMatch(/CREATE TRIGGER\s+trg_profiles_guard/i);
   });
+
+  it('adds gems_updated_at LWW column and BEFORE INSERT OR UPDATE sanity trigger on user_stats', () => {
+    const gradeAPath = path.resolve(
+      process.cwd(),
+      '..',
+      'supabase',
+      'migrations',
+      '20261208_grade_a_server_authority.sql'
+    );
+    expect(fs.existsSync(gradeAPath)).toBe(true);
+    const gradeASql = fs.readFileSync(gradeAPath, 'utf8');
+
+    expect(gradeASql).toContain('gems_updated_at');
+    expect(gradeASql).toMatch(/CREATE OR REPLACE FUNCTION\s+public\.enforce_user_stats_sanity/i);
+    expect(gradeASql).toMatch(/CREATE TRIGGER\s+trg_user_stats_sanity/i);
+    expect(gradeASql).toContain("ERRCODE = '23514'");
+  });
 });
