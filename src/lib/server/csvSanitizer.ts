@@ -11,7 +11,7 @@
 export function escapeCsvCell(val: unknown): string {
   if (val === null || val === undefined) return '""';
   let str = String(val);
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^(?:[\s\u0000-\u0020]*[=+\-@]|[\t\r\n])/.test(str)) {
     str = `'${str}`;
   }
   return `"${str.replace(/"/g, '""')}"`;

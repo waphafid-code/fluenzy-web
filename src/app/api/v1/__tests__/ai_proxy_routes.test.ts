@@ -308,16 +308,26 @@ describe('Task 2: JWT-Guarded AI Proxy Routes', () => {
     vi.unstubAllGlobals();
   });
 
-  it('reports boolean capability flags on /api/v1/health without exposing secret values', async () => {
+  it('omits capability fingerprinting for unauthenticated /api/v1/health and shows boolean capabilities only with valid researcher PIN', async () => {
     process.env.GROQ_API_KEY = 'secret-groq-token-123';
-    process.env.RESEARCHER_PIN = '999999';
+    process.env.RESEARCHER_PIN = 'test-pin-9999';
     delete process.env.GEMINI_API_KEY;
 
-    const res = await healthGet();
-    expect(res.status).toBe(200);
-    const raw = await res.text();
+    const anonRes = await healthGet(new Request('http://localhost/api/v1/health'));
+    expect(anonRes.status).toBe(200);
+    const anonJson = (await anonRes.json()) as { status: string; capabilities?: unknown };
+    expect(anonJson.status).toBe('ok');
+    expect(anonJson.capabilities).toBeUndefined();
+
+    const authRes = await healthGet(
+      new Request('http://localhost/api/v1/health', {
+        headers: { 'x-researcher-pin': 'test-pin-9999' },
+      })
+    );
+    expect(authRes.status).toBe(200);
+    const raw = await authRes.text();
     expect(raw).not.toContain('secret-groq-token-123');
-    expect(raw).not.toContain('999999');
+    expect(raw).not.toContain('test-pin-9999');
 
     const json = JSON.parse(raw) as {
       status: string;

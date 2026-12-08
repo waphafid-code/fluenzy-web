@@ -42,6 +42,11 @@ function pruneStaleRecords(now: number, windowMs: number): void {
       rateLimitStore.delete(key);
     }
   }
+  while (rateLimitStore.size >= MAX_STORE_SIZE) {
+    const oldestKey = rateLimitStore.keys().next().value;
+    if (!oldestKey) break;
+    rateLimitStore.delete(oldestKey);
+  }
 }
 
 /**
@@ -105,25 +110,32 @@ export function buildRateLimitHeaders(result: RateLimitResult): Record<string, s
 }
 
 /**
- * Mengambil IP klien dari request headers Next.js (Cloudflare, x-forwarded-for, atau x-real-ip)
+ * Mengambil IP klien dari header proxy terverifikasi (x-vercel-forwarded-for, x-real-ip, atau rightmost x-forwarded-for;
+ * cf-connecting-ip hanya dipercaya jika TRUST_CLOUDFLARE_IP=1).
  */
 export function getClientIp(request: Request): string {
-  // 1. Cloudflare direct edge header
-  const cfConnectingIp = request.headers.get('cf-connecting-ip');
-  if (cfConnectingIp && cfConnectingIp.trim().length > 0) {
-    return cfConnectingIp.trim();
+  if (process.env.TRUST_CLOUDFLARE_IP === '1') {
+    const cfConnectingIp = request.headers.get('cf-connecting-ip');
+    if (cfConnectingIp && cfConnectingIp.trim().length > 0) {
+      return cfConnectingIp.trim();
+    }
   }
 
-  // 2. Standard proxy x-forwarded-for
+  const vercelForwarded = request.headers.get('x-vercel-forwarded-for');
+  if (vercelForwarded && vercelForwarded.trim().length > 0) {
+    const parts = vercelForwarded.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+
+  const realIp = request.headers.get('x-real-ip');
+  if (realIp && realIp.trim().length > 0) {
+    return realIp.trim();
+  }
+
   const forwarded = request.headers.get('x-forwarded-for');
   if (forwarded) {
-    return forwarded.split(',')[0].trim();
-  }
-
-  // 3. Nginx / AWS ALB x-real-ip
-  const realIp = request.headers.get('x-real-ip');
-  if (realIp) {
-    return realIp.trim();
+    const parts = forwarded.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
   }
 
   return '127.0.0.1';

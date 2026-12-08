@@ -34,19 +34,26 @@ describe('Sliding Window Rate Limiter Engine', () => {
     expect(blockedRes.retryAfterSec).toBeGreaterThan(0);
   });
 
-  it('mengambil client IP secara benar dari header Cloudflare cf-connecting-ip atau x-forwarded-for', () => {
-    const reqCloudflare = new Request('http://localhost', {
+  it('ignores unverified cf-connecting-ip by default and trusts x-vercel-forwarded-for / opt-in Cloudflare', () => {
+    delete process.env.TRUST_CLOUDFLARE_IP;
+    const spoofedCf = new Request('http://localhost', {
       headers: { 'cf-connecting-ip': '198.51.100.42' },
     });
-    expect(getClientIp(reqCloudflare)).toBe('198.51.100.42');
+    expect(getClientIp(spoofedCf)).toBe('127.0.0.1');
+
+    const reqVercel = new Request('http://localhost', {
+      headers: { 'x-vercel-forwarded-for': '203.0.113.10' },
+    });
+    expect(getClientIp(reqVercel)).toBe('203.0.113.10');
 
     const reqWithForwarded = new Request('http://localhost', {
-      headers: { 'x-forwarded-for': '203.0.113.195, 70.41.3.18' },
+      headers: { 'x-forwarded-for': '198.51.100.1, 70.41.3.18' },
     });
-    expect(getClientIp(reqWithForwarded)).toBe('203.0.113.195');
+    expect(getClientIp(reqWithForwarded)).toBe('70.41.3.18');
 
-    const reqFallback = new Request('http://localhost');
-    expect(getClientIp(reqFallback)).toBe('127.0.0.1');
+    process.env.TRUST_CLOUDFLARE_IP = '1';
+    expect(getClientIp(spoofedCf)).toBe('198.51.100.42');
+    delete process.env.TRUST_CLOUDFLARE_IP;
   });
 
   it('menghasilkan header HTTP standar RFC 6585 dengan benar', () => {

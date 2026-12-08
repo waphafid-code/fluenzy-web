@@ -3,6 +3,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 export interface VerifiedSupabaseUser {
   userId: string;
   email: string | null;
+  isAnonymous: boolean;
 }
 
 /**
@@ -71,6 +72,7 @@ export async function verifySupabaseUser(request: Request): Promise<VerifiedSupa
     return {
       userId: data.user.id,
       email: data.user.email ?? null,
+      isAnonymous: Boolean((data.user as { is_anonymous?: boolean }).is_anonymous),
     };
   } catch {
     return null;
