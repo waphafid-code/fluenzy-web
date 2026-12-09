@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from '@/lib/server/firebaseAdmin';
 import { verifyResearcherPin } from '@/lib/server/pinAuth';
 import { buildRateLimitHeaders, checkRateLimitDistributed, getClientIp } from '@/lib/server/rateLimiter';
 
@@ -32,6 +33,9 @@ export async function GET(request: Request) {
             geminiConfigured: hasEnv('GEMINI_API_KEY'),
             openRouterConfigured: hasEnv('OPENROUTER_API_KEY'),
             researcherPinConfigured: hasEnv('RESEARCHER_PIN'),
+            firebaseAdminConfigured: Boolean(
+              getFirebaseAdminAuth() && getFirebaseAdminFirestore()
+            ),
           },
         }
       : {}),

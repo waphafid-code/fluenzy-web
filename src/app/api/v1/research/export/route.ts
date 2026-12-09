@@ -139,6 +139,86 @@ function mergeDatasetRows(
   return merged.slice(0, MAX_EXPORT_ROWS);
 }
 
+interface DatasetExportSpec {
+  filename: string;
+  supabaseTable: string;
+  columns: string;
+  collectionGroup: string;
+  header: string[];
+  dedupKey: (row: RowRecord) => string;
+  mapRow: (row: RowRecord, salt: string) => unknown[];
+}
+
+const DATASET_SPECS: Record<string, DatasetExportSpec> = {
+  sus: {
+    filename: 'fluenzy_sus_evaluations.csv',
+    supabaseTable: 'sus_evaluations',
+    columns: 'id, user_id, sus_score, responses, feedback_text, created_at',
+    collectionGroup: 'sus_evaluations',
+    header: ['participant_id', 'sus_score', 'responses_json', 'feedback_text', 'created_at'],
+    dedupKey: (r) => String(r.user_id || r.id || ''),
+    mapRow: (r, salt) => [
+      anonymizeUserId(r.user_id, salt),
+      r.sus_score,
+      JSON.stringify(r.responses ?? []),
+      r.feedback_text ?? '',
+      r.created_at,
+    ],
+  },
+  attempts: {
+    filename: 'fluenzy_attempt_logs.csv',
+    supabaseTable: 'attempt_logs',
+    columns: 'id, user_id, stage_id, exercise_type, is_correct, accuracy, response_time_ms, created_at',
+    collectionGroup: 'attempt_logs',
+    header: ['participant_id', 'stage_id', 'exercise_type', 'is_correct', 'accuracy', 'response_time_ms', 'created_at'],
+    dedupKey: (r) => String(r.id || `${r.user_id}:${r.stage_id}:${r.created_at}`),
+    mapRow: (r, salt) => [
+      anonymizeUserId(r.user_id, salt),
+      r.stage_id,
+      r.exercise_type,
+      r.is_correct,
+      r.accuracy,
+      r.response_time_ms,
+      r.created_at,
+    ],
+  },
+  diagnostic: {
+    filename: 'fluenzy_diagnostic_assessments.csv',
+    supabaseTable: 'diagnostic_assessments',
+    columns: 'id, user_id, phase, score_percent, cefr_band, details, created_at',
+    collectionGroup: 'diagnostic_assessments',
+    header: [
+      'participant_id',
+      'phase',
+      'score_percent',
+      'cefr_band',
+      'speaking_skipped',
+      'objective_correct',
+      'objective_total',
+      'speaking_avg_accuracy',
+      'created_at',
+    ],
+    dedupKey: (r) => `${String(r.user_id || '')}:${String(r.phase || r.id || '')}`,
+    mapRow: (r, salt) => {
+      const details =
+        r.details && typeof r.details === 'object'
+          ? (r.details as Record<string, unknown>)
+          : {};
+      return [
+        anonymizeUserId(r.user_id, salt),
+        r.phase,
+        r.score_percent,
+        r.cefr_band,
+        details.speaking_skipped ?? false,
+        details.objective_correct ?? '',
+        details.objective_total ?? '',
+        details.speaking_avg_accuracy ?? '',
+        r.created_at,
+      ];
+    },
+  },
+};
+
 /**
  * GET /api/v1/research/export?dataset=diagnostic|sus|attempts
  * PIN-guarded anonymized CSV exporter backed by Supabase Service Role with Firestore fallback/merge.
@@ -169,127 +249,27 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const dataset = searchParams.get('dataset') || 'diagnostic';
-  if (!ALLOWED_DATASETS.has(dataset)) {
+  const spec = ALLOWED_DATASETS.has(dataset) ? DATASET_SPECS[dataset] : undefined;
+  if (!spec) {
     return NextResponse.json({ error: 'Dataset ekspor tidak dikenal.' }, { status: 400 });
   }
 
   try {
-    if (dataset === 'sus') {
-      const primary = supabase
-        ? await fetchAllRows(
-            supabase,
-            'sus_evaluations',
-            'id, user_id, sus_score, responses, feedback_text, created_at'
-          )
-        : { rows: [], errorMessage: 'Supabase not configured' };
-      const backupRows = await fetchFirestoreDatasetRows('sus_evaluations');
-      if (primary.errorMessage && !firestoreAvailable) {
-        console.error('[export sus] DB error:', primary.errorMessage);
-        return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
-      }
-      const rows = mergeDatasetRows(
-        primary.rows,
-        backupRows,
-        (r) => String(r.user_id || r.id || Math.random())
-      );
-
-      return buildCsvResponse(
-        'fluenzy_sus_evaluations.csv',
-        ['participant_id', 'sus_score', 'responses_json', 'feedback_text', 'created_at'],
-        rows.map((r) => [
-          anonymizeUserId(r.user_id, exportSalt),
-          r.sus_score,
-          JSON.stringify(r.responses ?? []),
-          r.feedback_text ?? '',
-          r.created_at,
-        ]),
-        rateLimit
-      );
-    }
-
-    if (dataset === 'attempts') {
-      const primary = supabase
-        ? await fetchAllRows(
-            supabase,
-            'attempt_logs',
-            'id, user_id, stage_id, exercise_type, is_correct, accuracy, response_time_ms, created_at'
-          )
-        : { rows: [], errorMessage: 'Supabase not configured' };
-      const backupRows = await fetchFirestoreDatasetRows('attempt_logs');
-      if (primary.errorMessage && !firestoreAvailable) {
-        console.error('[export attempts] DB error:', primary.errorMessage);
-        return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
-      }
-      const rows = mergeDatasetRows(
-        primary.rows,
-        backupRows,
-        (r) => String(r.id || `${r.user_id}:${r.stage_id}:${r.created_at}`)
-      );
-
-      return buildCsvResponse(
-        'fluenzy_attempt_logs.csv',
-        ['participant_id', 'stage_id', 'exercise_type', 'is_correct', 'accuracy', 'response_time_ms', 'created_at'],
-        rows.map((r) => [
-          anonymizeUserId(r.user_id, exportSalt),
-          r.stage_id,
-          r.exercise_type,
-          r.is_correct,
-          r.accuracy,
-          r.response_time_ms,
-          r.created_at,
-        ]),
-        rateLimit
-      );
-    }
-
     const primary = supabase
-      ? await fetchAllRows(
-          supabase,
-          'diagnostic_assessments',
-          'id, user_id, phase, score_percent, cefr_band, details, created_at'
-        )
+      ? await fetchAllRows(supabase, spec.supabaseTable, spec.columns)
       : { rows: [], errorMessage: 'Supabase not configured' };
-    const backupRows = await fetchFirestoreDatasetRows('diagnostic_assessments');
+    const backupRows = await fetchFirestoreDatasetRows(spec.collectionGroup);
+
     if (primary.errorMessage && !firestoreAvailable) {
-      console.error('[export diagnostic] DB error:', primary.errorMessage);
+      console.error(`[export ${dataset}] DB error:`, primary.errorMessage);
       return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
     }
-    const rows = mergeDatasetRows(
-      primary.rows,
-      backupRows,
-      (r) => `${String(r.user_id || '')}:${String(r.phase || r.id || '')}`
-    );
 
+    const rows = mergeDatasetRows(primary.rows, backupRows, spec.dedupKey);
     return buildCsvResponse(
-      'fluenzy_diagnostic_assessments.csv',
-      [
-        'participant_id',
-        'phase',
-        'score_percent',
-        'cefr_band',
-        'speaking_skipped',
-        'objective_correct',
-        'objective_total',
-        'speaking_avg_accuracy',
-        'created_at',
-      ],
-      rows.map((r) => {
-        const details =
-          r.details && typeof r.details === 'object'
-            ? (r.details as Record<string, unknown>)
-            : {};
-        return [
-          anonymizeUserId(r.user_id, exportSalt),
-          r.phase,
-          r.score_percent,
-          r.cefr_band,
-          details.speaking_skipped ?? false,
-          details.objective_correct ?? '',
-          details.objective_total ?? '',
-          details.speaking_avg_accuracy ?? '',
-          r.created_at,
-        ];
-      }),
+      spec.filename,
+      spec.header,
+      rows.map((r) => spec.mapRow(r, exportSalt)),
       rateLimit
     );
   } catch (err) {

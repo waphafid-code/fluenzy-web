@@ -44,6 +44,7 @@ vi.mock('@/lib/server/firebaseAdmin', () => ({
 }));
 
 import { POST as firebaseTokenPost } from '../auth/firebase-token/route';
+import { GET as healthGet } from '../health/route';
 import { GET as exportGet } from '../research/export/route';
 
 describe('Dual-Database Firebase Token Bridge & Export Fallback', () => {
@@ -153,5 +154,18 @@ describe('Dual-Database Firebase Token Bridge & Export Fallback', () => {
     expect(mergedRes.status).toBe(200);
     const lines = (await mergedRes.text()).trim().split('\n');
     expect(lines.length).toBe(3); // header + 2 unique rows (not duplicated!)
+  });
+
+  it('reports firebaseAdminConfigured inside PIN-authenticated /api/v1/health diagnostics', async () => {
+    const res = await healthGet(
+      new Request('http://localhost/api/v1/health', {
+        headers: { 'x-researcher-pin': 'test-pin-123456' },
+      })
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      capabilities?: { firebaseAdminConfigured?: boolean };
+    };
+    expect(body.capabilities?.firebaseAdminConfigured).toBe(true);
   });
 });
