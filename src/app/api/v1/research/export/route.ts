@@ -2,12 +2,8 @@ import { createHmac } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { escapeCsvCell } from '@/lib/server/csvSanitizer';
 import { verifyResearcherPin } from '@/lib/server/pinAuth';
-import {
-  buildRateLimitHeaders,
-  checkRateLimitDistributed,
-  getClientIp,
-  type RateLimitResult,
-} from '@/lib/server/rateLimiter';
+import { buildRateLimitHeaders, checkRateLimitDistributed, getClientIp, type RateLimitResult } from '@/lib/server/rateLimiter';
+import { getFirebaseAdminFirestore } from '@/lib/server/firebaseAdmin';
 import { getSupabaseAdminClient } from '@/lib/server/supabaseAuth';
 
 interface RowRecord {
@@ -97,9 +93,55 @@ function buildCsvResponse(
   });
 }
 
+function normalizeIsoTimestamp(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value && typeof (value as { toDate?: () => Date }).toDate === 'function') {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  return '';
+}
+
+async function fetchFirestoreDatasetRows(collectionGroupName: string): Promise<RowRecord[]> {
+  const firestore = getFirebaseAdminFirestore();
+  if (!firestore) return [];
+  try {
+    const snap = await firestore.collectionGroup(collectionGroupName).limit(MAX_EXPORT_ROWS).get();
+    return snap.docs.map((doc) => {
+      const data = doc.data() as Record<string, unknown>;
+      const parentUserId = doc.ref.parent.parent?.id;
+      return {
+        ...data,
+        id: data.id ?? doc.id,
+        user_id: typeof data.user_id === 'string' && data.user_id ? data.user_id : parentUserId,
+        created_at: normalizeIsoTimestamp(data.created_at),
+      };
+    });
+  } catch (err) {
+    console.warn(`[export ${collectionGroupName}] Firestore fallback unavailable:`, err);
+    return [];
+  }
+}
+
+function mergeDatasetRows(
+  primaryRows: RowRecord[],
+  backupRows: RowRecord[],
+  keyOf: (row: RowRecord) => string
+): RowRecord[] {
+  const seen = new Set<string>();
+  const merged: RowRecord[] = [];
+  for (const row of [...primaryRows, ...backupRows]) {
+    const k = keyOf(row);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    merged.push(row);
+  }
+  merged.sort((a, b) => String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')));
+  return merged.slice(0, MAX_EXPORT_ROWS);
+}
+
 /**
  * GET /api/v1/research/export?dataset=diagnostic|sus|attempts
- * PIN-guarded anonymized CSV exporter backed by Supabase Service Role.
+ * PIN-guarded anonymized CSV exporter backed by Supabase Service Role with Firestore fallback/merge.
  */
 export async function GET(request: Request) {
   const rateLimit = await checkRateLimitDistributed(`export:${getClientIp(request)}`, 20, 60000);
@@ -117,9 +159,10 @@ export async function GET(request: Request) {
   const exportSalt = (process.env.EXPORT_ANONYMIZATION_SALT || configuredPin).trim();
 
   const supabase = getSupabaseAdminClient();
-  if (!supabase) {
+  const firestoreAvailable = Boolean(getFirebaseAdminFirestore());
+  if (!supabase && !firestoreAvailable) {
     return NextResponse.json(
-      { error: 'Koneksi admin Supabase belum dikonfigurasi.' },
+      { error: 'Koneksi admin Supabase maupun Firebase belum dikonfigurasi.' },
       { status: 503 }
     );
   }
@@ -132,15 +175,23 @@ export async function GET(request: Request) {
 
   try {
     if (dataset === 'sus') {
-      const { rows, errorMessage } = await fetchAllRows(
-        supabase,
-        'sus_evaluations',
-        'id, user_id, sus_score, responses, feedback_text, created_at'
-      );
-      if (errorMessage) {
-        console.error('[export sus] DB error:', errorMessage);
+      const primary = supabase
+        ? await fetchAllRows(
+            supabase,
+            'sus_evaluations',
+            'id, user_id, sus_score, responses, feedback_text, created_at'
+          )
+        : { rows: [], errorMessage: 'Supabase not configured' };
+      const backupRows = await fetchFirestoreDatasetRows('sus_evaluations');
+      if (primary.errorMessage && !firestoreAvailable) {
+        console.error('[export sus] DB error:', primary.errorMessage);
         return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
       }
+      const rows = mergeDatasetRows(
+        primary.rows,
+        backupRows,
+        (r) => String(r.user_id || r.id || Math.random())
+      );
 
       return buildCsvResponse(
         'fluenzy_sus_evaluations.csv',
@@ -157,15 +208,23 @@ export async function GET(request: Request) {
     }
 
     if (dataset === 'attempts') {
-      const { rows, errorMessage } = await fetchAllRows(
-        supabase,
-        'attempt_logs',
-        'user_id, stage_id, exercise_type, is_correct, accuracy, response_time_ms, created_at'
-      );
-      if (errorMessage) {
-        console.error('[export attempts] DB error:', errorMessage);
+      const primary = supabase
+        ? await fetchAllRows(
+            supabase,
+            'attempt_logs',
+            'id, user_id, stage_id, exercise_type, is_correct, accuracy, response_time_ms, created_at'
+          )
+        : { rows: [], errorMessage: 'Supabase not configured' };
+      const backupRows = await fetchFirestoreDatasetRows('attempt_logs');
+      if (primary.errorMessage && !firestoreAvailable) {
+        console.error('[export attempts] DB error:', primary.errorMessage);
         return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
       }
+      const rows = mergeDatasetRows(
+        primary.rows,
+        backupRows,
+        (r) => String(r.id || `${r.user_id}:${r.stage_id}:${r.created_at}`)
+      );
 
       return buildCsvResponse(
         'fluenzy_attempt_logs.csv',
@@ -183,15 +242,23 @@ export async function GET(request: Request) {
       );
     }
 
-    const { rows, errorMessage } = await fetchAllRows(
-      supabase,
-      'diagnostic_assessments',
-      'id, user_id, phase, score_percent, cefr_band, details, created_at'
-    );
-    if (errorMessage) {
-      console.error('[export diagnostic] DB error:', errorMessage);
+    const primary = supabase
+      ? await fetchAllRows(
+          supabase,
+          'diagnostic_assessments',
+          'id, user_id, phase, score_percent, cefr_band, details, created_at'
+        )
+      : { rows: [], errorMessage: 'Supabase not configured' };
+    const backupRows = await fetchFirestoreDatasetRows('diagnostic_assessments');
+    if (primary.errorMessage && !firestoreAvailable) {
+      console.error('[export diagnostic] DB error:', primary.errorMessage);
       return NextResponse.json({ error: 'Gagal mengekspor data riset.' }, { status: 500 });
     }
+    const rows = mergeDatasetRows(
+      primary.rows,
+      backupRows,
+      (r) => `${String(r.user_id || '')}:${String(r.phase || r.id || '')}`
+    );
 
     return buildCsvResponse(
       'fluenzy_diagnostic_assessments.csv',
